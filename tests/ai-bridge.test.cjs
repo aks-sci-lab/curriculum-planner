@@ -43,7 +43,7 @@ test("서버: 가짜 claude로 /health·/ai, 다른 주소는 거절", { skip: p
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-bridge-test-"));
   const fake = path.join(dir, "claude");
   // 받은 글(stdin)과 인수를 그대로 구조화 출력에 담아 돌려주는 가짜 claude
-  fs.writeFileSync(fake, `#!/usr/bin/env node\nlet input = "";\nprocess.stdin.on("data", (c) => { input += c; });\nprocess.stdin.on("end", () => { const args = process.argv.slice(2); const system = require("fs").readFileSync(args[args.indexOf("--system-prompt-file") + 1], "utf8"); process.stdout.write(JSON.stringify({ type: "result", result: "", structured_output: { input, system, schema: args.includes("--json-schema") } }) + "\\n"); });\n`);
+  fs.writeFileSync(fake, `#!/usr/bin/env node\nlet input = "";\nprocess.stdin.setEncoding("utf8");\nprocess.stdin.on("data", (c) => { input += c; });\nprocess.stdin.on("end", () => { const args = process.argv.slice(2); const system = require("fs").readFileSync(args[args.indexOf("--system-prompt-file") + 1], "utf8"); process.stdout.write(JSON.stringify({ type: "result", result: "", structured_output: { input, system, schema: args.includes("--json-schema") } }) + "\\n"); });\n`);
   fs.chmodSync(fake, 0o755);
   process.env.AI_BRIDGE_CLAUDE = fake;
   const server = bridge.bridgeServer();
@@ -57,6 +57,12 @@ test("서버: 가짜 claude로 /health·/ai, 다른 주소는 거절", { skip: p
     const data = await response.json();
     assert.equal(response.status, 200, JSON.stringify(data));
     assert.deepEqual(JSON.parse(data.text), { input: "자료", system: "시스템 문장", schema: true });
+    // 큰 한글 요청(여러 조각으로 옴)도 글자가 깨지지 않음
+    const big = "제2외국어/한문 기술·가정 ".repeat(20000);
+    const large = await (await fetch(`${base}/ai`, { method: "POST", headers: { origin: "null", "content-type": "application/json" },
+      body: JSON.stringify({ system: "시스템", schema: { type: "object" }, messages: [{ role: "user", content: big }] }) })).json();
+    assert.equal(JSON.parse(large.text).input, big);
+    assert.ok(!large.text.includes("\ufffd"));
     const evil = await fetch(`${base}/health`, { headers: { origin: "https://evil.example" } });
     assert.equal(evil.status, 403);
   } finally {

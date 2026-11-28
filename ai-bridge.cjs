@@ -72,6 +72,9 @@ function bridgeRun(request) {
     const child = spawn(process.env.AI_BRIDGE_CLAUDE || "claude", bridgeArgs(request, systemFile, windows), { shell: windows, stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
     let err = "";
+    // 한글(여러 바이트 글자)이 조각 경계에서 깨지지 않게 글자로 읽는다.
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk) => { out += chunk; });
     child.stderr.on("data", (chunk) => { err += chunk; });
     child.on("error", (error) => { cleanup(); reject(new Error(error.code === "ENOENT" ? "claude 명령을 찾지 못했습니다(Claude Code CLI를 설치하고 로그인하세요)." : error.message)); });
@@ -95,6 +98,7 @@ function bridgeServer() {
     if (req.method === "GET" && req.url === "/health") return send(200, { ok: true, version: VERSION });
     if (req.method !== "POST" || req.url !== "/ai") return send(404, { error: "없는 주소" });
     let body = "";
+    req.setEncoding("utf8"); // 큰 요청은 여러 조각으로 오므로 한글이 조각 경계에서 깨지지 않게
     req.on("data", (chunk) => { body += chunk; if (body.length > 50e6) req.destroy(); });
     req.on("end", async () => {
       let request;
@@ -116,7 +120,7 @@ function bridgeServer() {
 if (require.main === module) {
   bridgeServer().listen(PORT, "127.0.0.1", () => {
     console.log(`AI 편성 연결 프로그램이 켜졌습니다: http://127.0.0.1:${PORT}`);
-    console.log("앱의 6단계·7단계에서 'AI로 편성'을 누르세요. 끝내려면 이 창에서 Ctrl+C.");
+    console.log("앱의 6단계·7단계 'AI로 편성'이나 1단계 편제 점검 'AI로 검증'을 누르세요. 끝내려면 이 창에서 Ctrl+C.");
   });
 }
 
