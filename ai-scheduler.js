@@ -423,17 +423,20 @@ function aiSchedulerDialogHtml(kind, extra = {}) {
       : `<p class="cs-note is-warn" id="aiSchedulerBridge" data-state="${AI_SCHEDULER_VIEW.bridge === "off" ? "off" : "checking"}">${AI_SCHEDULER_VIEW.bridge === "off" ? `연결 프로그램이 꺼져 있습니다. Claude Code에 로그인한 이 PC에서 <code>node ai-bridge.cjs</code>를 실행한 뒤(파일이 없으면 <a href="ai-bridge.cjs" download="ai-bridge.cjs" id="aiSchedulerBridgeDownload">연결 프로그램 내려받기</a>) <button class="button" type="button" id="aiSchedulerRecheck">다시 확인</button>` : "연결 프로그램을 확인하는 중…"}</p>`)
     : (hasKey ? "" : '<p class="cs-note is-warn" id="aiSchedulerNoKey">API 키를 아래 설정에 넣어야 시작할 수 있습니다.</p>');
   const running = AI_SCHEDULER_VIEW.running;
-  const title = kind === "sections" ? "AI 분반 편성" : "AI 시간표 편성";
+  const title = kind === "sections" ? "AI 분반 편성" : kind === "compliance" ? "AI 편제 점검 검증" : "AI 시간표 편성";
   const what = kind === "sections"
     ? "AI가 분반을 블록에 배치하면, 앱이 학생을 배정하고 블록당 최대 분반·교사 수·배정 못 한 학생을 검사해 고칠 곳을 다시 AI에게 보냅니다."
-    : "AI가 반 수업·블록·창체의 요일·교시와 담당 교사를 정하면, 앱이 겹침·교사 하루 4시간·점심·연강·공강을 검사해 고칠 곳을 다시 AI에게 보냅니다.";
+    : kind === "compliance"
+      ? "앱이 규칙으로 계산한 편제 점검 결과를 AI가 항목마다 다시 보고, 규칙이 놓칠 수 있는 점(위계·이수 순서·학점 증감·선택권 등)을 더 찾습니다. 앱은 AI가 말한 항목·과목이 이 편제표에 실제로 있는지 검사해 틀리면 다시 보냅니다. 결과는 참고용이며 점검 결과(O·확인필요)는 바뀌지 않습니다."
+      : "AI가 반 수업·블록·창체의 요일·교시와 담당 교사를 정하면, 앱이 겹침·교사 하루 4시간·점심·연강·공강을 검사해 고칠 곳을 다시 AI에게 보냅니다.";
+  const privacy = kind === "compliance" ? "편제표의 과목·학점과 점검 결과만 보냅니다(학교 이름·파일 이름·학생 자료 없음)." : "학생 성명·교사 이름은 보내지 않습니다.";
   const log = AI_SCHEDULER_VIEW.log.map((line) => `<li>${aiSchedulerEsc(line)}</li>`).join("");
   return `<h2 id="aiSchedulerTitle">${title}</h2>
-    <p class="cs-note">${aiSchedulerEsc(what)} 학생 성명·교사 이름은 보내지 않습니다.</p>
+    <p class="cs-note">${aiSchedulerEsc(what)} ${privacy}</p>
     ${notice}
     <div class="ai-actions">
       ${running ? '<button class="button" type="button" id="aiSchedulerStop">멈추고 지금까지 가장 좋은 안 쓰기</button>'
-        : `<button class="button button-primary primary" type="button" id="aiSchedulerStart" data-ai-kind="${kind}"${ready ? "" : " disabled"}>AI 편성 시작</button>`}
+        : `<button class="button button-primary primary" type="button" id="aiSchedulerStart" data-ai-kind="${kind}"${ready ? "" : " disabled"}>${kind === "compliance" ? "AI 검증 시작" : "AI 편성 시작"}</button>`}
       <button class="button" type="button" id="aiSchedulerClose">닫기</button>
     </div>
     <div class="ai-progress" id="aiSchedulerProgress" role="status">${aiSchedulerEsc(extra.status || AI_SCHEDULER_VIEW.status || "")}</div>
@@ -470,11 +473,14 @@ function aiSchedulerPaint(info = {}) {
 }
 
 function aiSchedulerProgress(info) {
-  const label = info.phase === "ask" ? `${info.round}/${info.rounds}번째 안을 AI에게 받는 중…` : info.phase === "check" ? `${info.round}번째 안을 앱이 검사하는 중…` : "";
+  const unit = AI_SCHEDULER_VIEW.kind === "compliance" ? "답" : "안";
+  const label = info.phase === "ask" ? `${info.round}/${info.rounds}번째 ${unit}을 AI에게 받는 중…` : info.phase === "check" ? `${info.round}번째 ${unit}을 앱이 검사하는 중…` : "";
   if (info.phase === "done") {
     const counts = info.review.counts;
-    const parts = Object.entries(counts).filter(([, value]) => value).map(([name, value]) => `${({ errors: "절대 조건", unplaced: "배치 실패", hard: "반드시 위반", soft: "되도록 위반", noTeacherHours: "담당 교사 없음(시간)", rejected: "최대 분반 초과", unassigned: "배정 못 한 학생" })[name] || name} ${value}`);
-    AI_SCHEDULER_VIEW.log.push(`${info.round}번째 안: ${info.review.ok ? "모든 조건을 지켰습니다." : parts.join(" · ") || "확인 필요"}`);
+    const parts = Object.entries(counts).filter(([, value]) => value).map(([name, value]) => `${({ errors: "절대 조건", unplaced: "배치 실패", hard: "반드시 위반", soft: "되도록 위반", noTeacherHours: "담당 교사 없음(시간)", rejected: "최대 분반 초과", unassigned: "배정 못 한 학생",
+      format: "형식 오류", unknownItem: "없는 점검 항목", missingItem: "빠진 점검 항목", unknownSubject: "편제표에 없는 과목" })[name] || name} ${value}`);
+    const okText = AI_SCHEDULER_VIEW.kind === "compliance" ? "항목·과목이 모두 편제표와 맞습니다." : "모든 조건을 지켰습니다.";
+    AI_SCHEDULER_VIEW.log.push(`${info.round}번째 ${AI_SCHEDULER_VIEW.kind === "compliance" ? "답" : "안"}: ${info.review.ok ? okText : parts.join(" · ") || "확인 필요"}`);
   }
   AI_SCHEDULER_VIEW.status = label;
   aiSchedulerRepaint();
@@ -487,7 +493,9 @@ async function aiSchedulerStart(kind) {
   AI_SCHEDULER_VIEW.status = "자료를 모으는 중…";
   aiSchedulerRepaint();
   try {
-    const message = kind === "sections" ? await aiSchedulerRunSections() : await aiSchedulerRunTimetable();
+    const message = kind === "sections" ? await aiSchedulerRunSections()
+      : kind === "compliance" ? (typeof planComplianceAiRun === "function" ? await planComplianceAiRun() : Promise.reject(new Error("편제 점검 기능을 찾지 못했습니다.")))
+      : await aiSchedulerRunTimetable();
     AI_SCHEDULER_VIEW.status = message;
   } catch (error) {
     AI_SCHEDULER_VIEW.status = `AI 편성을 마치지 못했습니다: ${error?.message || error}`;

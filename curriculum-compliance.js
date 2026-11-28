@@ -262,7 +262,8 @@ function planComplianceNormalizeState(value) {
     for (const [id, entry] of Object.entries(planComplianceObject(plan.self) ? plan.self : {})) {
       if (selfIds.has(id) && planComplianceObject(entry) && (entry.checked || String(entry.memo ?? "").trim())) self[id] = { checked: Boolean(entry.checked), memo: text(entry.memo) };
     }
-    if (Object.keys(ack).length || Object.keys(self).length) plans[key] = { ack, self };
+    const ai = planComplianceAiNormalize(plan.ai);
+    if (Object.keys(ack).length || Object.keys(self).length || ai) plans[key] = { ack, self, ...(ai ? { ai } : {}) };
   }
   const result = { plans };
   if (planComplianceObject(source.settings)) result.settings = planComplianceNormalizeSettings(source.settings);
@@ -963,6 +964,164 @@ function planComplianceObjectParticle(text) {
   return code % 28 ? "을" : "를";
 }
 
+// ---- AI 검증(순수 계산) ----
+// 사용자 요청(Dirac, 2026-11-28): "교육과정 무결성 점검 기능도 AI로 검증". 규칙 점검(위)은 그대로 두고, AI가 규칙 결과를 다시 보고(항목마다 같음/다름/모름)
+// 규칙이 놓칠 수 있는 문제를 더 찾는다. 앱은 AI 답의 항목 번호·과목명이 이 편제표에 실제로 있는지 검사해 틀리면 되돌려 보낸다(ai-scheduler.js aiSchedulerLoop).
+// 보내는 자료: 과목·학기 학점·선택과목군·통계·규칙 점검 결과뿐(학교 이름·파일 이름·학생 자료 없음). 결과는 참고용이며 점검 결과(O/확인필요)를 바꾸지 않는다.
+var PLAN_COMPLIANCE_AI_VERDICTS = { agree: "같음", disagree: "다르게 봄", unsure: "판단 보류" };
+var PLAN_COMPLIANCE_AI_LEVELS = ["확인필요", "참고"];
+var PLAN_COMPLIANCE_AI_SYSTEM = [
+  "너는 한국 고등학교 2022 개정 교육과정 편제표를 점검하는 검토자다. 자료(JSON)에는 편제표(subjects·groups·creative), 학생별 학점 통계(stats), 앱이 규칙으로 계산한 울산광역시교육청 편제 점검표 결과(ruleResults)가 있다.",
+  "자료 읽는 법: 학기 키 '1-1' = 1학년 1학기. subjects[].credits = 그 학기 칸 학점(모든 학생이 듣는 학교지정·교차집중 과목). names가 여럿이고 crossed면 교차집중(과목들이 학기를 나눠 운영). domain = 학교지정/학생선택/교차집중/소인수·공동(소인수·공동은 순증이라 총 이수 학점에서 뺀다). groups = 선택과목군(학기 fields에서 options 가운데 pick개, 과목당 credit학점). base = 기준 학점, op = 운영 학점. stats.families의 min~max는 학생 한 명이 이수하는 교과(군) 학점 범위, required는 필수 이수 학점. settings는 학교가 쓰는 점검 기준값이다.",
+  "할 일 1(items): ruleResults의 자동 점검 항목마다 하나씩, 앱 결과(status·note)가 자료와 맞는지 판단한다. agree = 맞음, disagree = 자료로 보아 결과가 틀림(어느 과목·학기 때문인지 근거를 구체적으로), unsure = 자료만으로 판단할 수 없음. reason은 한두 문장.",
+  "할 일 2(findings): 규칙이 놓칠 수 있는 문제를 찾는다 — 위계·이수 순서(선수 과목이 뒤 학기), 과목 유형(공통/일반/진로/융합)과 학기 배치, 기준 학점과 운영 학점의 증감, 같은 과목 중복 편성, 선택과목군의 선택권(pick과 과목 수), 교과(군) 편중, 수능 과목 배치, 과목명 표기. 확실한 문제는 level '확인필요', 의견·권고는 '참고'. subjects에는 자료에 있는 과목명을 글자 그대로 적는다(없으면 빈 배열). 문제가 없으면 findings는 빈 배열.",
+  "근거 없는 추측은 하지 말고 자료에 있는 값만 쓴다. summary는 전체 판단 한두 문장. 모든 글은 한국어로. 정해진 JSON 형식으로만 답한다."
+].join("\n");
+var PLAN_COMPLIANCE_AI_SCHEMA = {
+  type: "object", additionalProperties: false, required: ["summary", "items", "findings"],
+  properties: {
+    summary: { type: "string" },
+    items: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "verdict", "reason"],
+      properties: { id: { type: "string" }, verdict: { type: "string", enum: Object.keys(PLAN_COMPLIANCE_AI_VERDICTS) }, reason: { type: "string" } } } },
+    findings: { type: "array", items: { type: "object", additionalProperties: false, required: ["level", "title", "subjects", "reason", "suggestion"],
+      properties: { level: { type: "string", enum: PLAN_COMPLIANCE_AI_LEVELS }, title: { type: "string" }, subjects: { type: "array", items: { type: "string" } },
+        reason: { type: "string" }, suggestion: { type: "string" } } } }
+  }
+};
+
+// AI에게 보낼 문제 요약(점검 결과 report + 편제표 종류·위계 규칙). 같은 편제표·기준·점검 결과면 같은 글자(서명 planComplianceAiSignature).
+function planComplianceAiProblem(report, meta = {}) {
+  const label = (field) => planComplianceFieldLabel(field, true);
+  const credits = (values) => Object.fromEntries(Object.entries(values || {}).map(([field, credit]) => [label(field), planComplianceRound(credit)]));
+  const subjects = report.model.rows.map((row) => {
+    const entry = { names: row.names.map((name) => name.name), area: row.area, family: row.family, kind: row.kind, domain: row.domain, credits: credits(row.designated) };
+    if (row.base !== null) entry.base = row.base;
+    if (row.op !== null) entry.op = row.op;
+    if (row.crossed) entry.crossed = true;
+    if (row.groups.length) entry.groups = row.groups;
+    if (row.note) entry.extra = { kind: row.note.kind, semesters: row.note.fields.map(label), credit: row.note.credit };
+    const types = [...new Set(row.names.map((name) => name.official?.type || "").filter(Boolean))];
+    if (types.length) entry.officialType = types.join("/");
+    if (row.names.some((name) => !name.official)) entry.notInOfficialList = row.names.filter((name) => !name.official).map((name) => name.name);
+    return entry;
+  });
+  const groups = report.model.groups.map((group) => ({ id: group.id, label: group.label, fields: group.fields.map(label), pick: group.pick, credit: planComplianceRound(group.credit),
+    options: group.options.map((option) => option.name) }));
+  const stats = report.stats;
+  const problem = {
+    plan: { type: meta.type === "annual" ? "전학년 편제표(학년마다 입학연도가 다름)" : "입학생 3개년 편제표", year: String(meta.year || ""), revision: report.revision?.revision || "" },
+    settings: report.settings, subjects, groups,
+    creative: report.creative ? credits(report.creative.values) : null,
+    stats: {
+      totalMin: planComplianceRound(stats.totalMin), totalMax: planComplianceRound(stats.totalMax), extraTotal: planComplianceRound(stats.extraTotal),
+      semesters: Object.fromEntries(PLAN_COMPLIANCE_FIELDS.map((field) => [label(field), planComplianceRound(stats.semester[field].total)])),
+      families: stats.families.filter((row) => row.max || row.required).map((row) => ({ family: row.family, required: row.required, min: planComplianceRound(row.min), max: planComplianceRound(row.max) })),
+      kem: { min: planComplianceRound(stats.kem.min), max: planComplianceRound(stats.kem.max) }
+    },
+    ruleResults: report.items.map((item) => ({ id: item.id, no: item.no, area: item.area, text: item.text, status: item.status, note: item.note }))
+  };
+  if (Array.isArray(meta.rules) && meta.rules.length) problem.prerequisites = meta.rules.map((rule) => `${rule.before} → ${rule.after}`);
+  return problem;
+}
+
+// 문제 요약의 서명(편제표·기준·점검 결과가 바뀌었는지 보는 용도, 짧은 해시).
+function planComplianceAiSignature(problem) {
+  const text = JSON.stringify(problem);
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) { hash ^= text.charCodeAt(index); hash = Math.imul(hash, 0x01000193) >>> 0; }
+  return `${text.length.toString(36)}-${hash.toString(36)}`;
+}
+
+// AI 답 검사: 점검 항목 번호·과목명이 이 편제표에 있는지. 돌려주는 값 = aiSchedulerLoop의 review 모양 + 정리한 답(clean).
+function planComplianceAiCheck(report, answer) {
+  const lines = [];
+  const counts = { format: 0, unknownItem: 0, missingItem: 0, unknownSubject: 0 };
+  const text = (value, max) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+  const known = new Map(report.items.map((item) => [item.id, item]));
+  const names = new Map();
+  for (const row of report.model.rows) {
+    for (const name of row.names) names.set(name.key, name.name);
+    names.set(planComplianceNameKey(row.rawName), row.rawName);
+  }
+  const items = {};
+  if (!planComplianceObject(answer) || !Array.isArray(answer.items) || !Array.isArray(answer.findings)) {
+    counts.format += 1;
+    lines.push("답에 items·findings 배열이 없습니다. 정해진 형식으로 전체 답을 다시 내 주세요.");
+  }
+  for (const entry of Array.isArray(answer?.items) ? answer.items : []) {
+    const id = text(entry?.id, 20);
+    if (!known.has(id)) { counts.unknownItem += 1; lines.push(`items의 id '${id}'는 점검 항목에 없습니다(쓸 수 있는 id: ${[...known.keys()].join(", ")}).`); continue; }
+    const verdict = Object.hasOwn(PLAN_COMPLIANCE_AI_VERDICTS, entry?.verdict) ? entry.verdict : "unsure";
+    items[id] = { verdict, reason: text(entry?.reason, 400) };
+  }
+  for (const [id, item] of known) {
+    if (items[id]) continue;
+    counts.missingItem += 1;
+    lines.push(`점검 항목 ${item.no}번(id ${id}) 판단이 빠졌습니다.`);
+  }
+  const findings = [];
+  for (const entry of Array.isArray(answer?.findings) ? answer.findings.slice(0, 30) : []) {
+    const subjects = [], unknown = [];
+    for (const raw of Array.isArray(entry?.subjects) ? entry.subjects.slice(0, 12) : []) {
+      const name = text(raw, 80);
+      if (!name) continue;
+      const match = names.get(planComplianceNameKey(name));
+      if (match) subjects.push(match); else unknown.push(name);
+    }
+    const title = text(entry?.title, 120);
+    if (unknown.length) { counts.unknownSubject += unknown.length; lines.push(`'${title}'의 과목 ${unknown.map((name) => `'${name}'`).join(", ")}은(는) 이 편제표에 없습니다. 자료의 과목명을 그대로 쓰거나 빼 주세요.`); }
+    findings.push({ level: PLAN_COMPLIANCE_AI_LEVELS.includes(entry?.level) ? entry.level : "참고", title, subjects: [...new Set(subjects)],
+      reason: text(entry?.reason, 600), suggestion: text(entry?.suggestion, 400), ...(unknown.length ? { unknown } : {}) });
+  }
+  return { ok: !lines.length, score: lines.length, lines, counts, clean: { summary: text(answer?.summary, 1000), items, findings } };
+}
+
+// 저장 자료(state.curriculumCompliance.plans[키].ai) 정리. 모양이 틀리면 null.
+function planComplianceAiNormalize(value) {
+  if (!planComplianceObject(value) || !planComplianceObject(value.items)) return null;
+  const text = (item, max) => String(item ?? "").slice(0, max);
+  const ids = new Set(PLAN_COMPLIANCE_ITEMS.map((item) => item.id));
+  const items = {};
+  for (const [id, entry] of Object.entries(value.items)) {
+    if (ids.has(id) && planComplianceObject(entry)) items[id] = { verdict: Object.hasOwn(PLAN_COMPLIANCE_AI_VERDICTS, entry.verdict) ? entry.verdict : "unsure", reason: text(entry.reason, 400) };
+  }
+  const list = (items, max, size) => (Array.isArray(items) ? items : []).slice(0, max).map((item) => text(item, size)).filter(Boolean);
+  const findings = (Array.isArray(value.findings) ? value.findings : []).slice(0, 30).filter(planComplianceObject).map((entry) => ({
+    level: PLAN_COMPLIANCE_AI_LEVELS.includes(entry.level) ? entry.level : "참고", title: text(entry.title, 120), subjects: list(entry.subjects, 12, 80),
+    reason: text(entry.reason, 600), suggestion: text(entry.suggestion, 400), ...(Array.isArray(entry.unknown) && entry.unknown.length ? { unknown: list(entry.unknown, 12, 80) } : {})
+  }));
+  return { at: text(value.at, 40), model: text(value.model, 60), sig: text(value.sig, 40), summary: text(value.summary, 1000), items, findings,
+    unresolved: Math.max(0, Math.floor(Number(value.unresolved) || 0)), rounds: Math.max(0, Math.floor(Number(value.rounds) || 0)) };
+}
+
+// AI 검증 요약 수(다르게 본 항목·추가 발견).
+function planComplianceAiCounts(ai) {
+  const verdicts = Object.values(ai?.items || {});
+  return { disagree: verdicts.filter((entry) => entry.verdict === "disagree").length, unsure: verdicts.filter((entry) => entry.verdict === "unsure").length,
+    findings: (ai?.findings || []).length, check: (ai?.findings || []).filter((entry) => entry.level === "확인필요").length };
+}
+
+// 엑셀 'AI 검증' 시트 행(점검표 엑셀과 같은 스타일 번호).
+function planComplianceAiSheetRows(report, ai, title, stale = false) {
+  const rows = [[{ v: title, s: 1 }, null, null, null, null],
+    [{ v: `검증 ${String(ai.at || "").slice(0, 16).replace("T", " ")} · ${ai.model || ""}${stale ? " · 검증 뒤 편제표·점검 결과가 바뀜(다시 검증 필요)" : ""} · AI 결과는 참고용이며 점검 결과(O/확인필요)는 앱 규칙 계산입니다.`, s: 8 }, null, null, null, null],
+    [{ v: ai.summary || "", s: 3 }, null, null, null, null], [],
+    ["연번", "점검 내용", "앱 결과", "AI 판단", "AI 근거"].map((v) => ({ v, s: 2 }))];
+  for (const item of report.items) {
+    const entry = ai.items?.[item.id];
+    rows.push([{ v: item.no, s: 4 }, { v: item.text, s: 3 }, { v: item.status, s: 4 },
+      { v: entry ? PLAN_COMPLIANCE_AI_VERDICTS[entry.verdict] : "", s: entry?.verdict === "disagree" ? 9 : 4 }, { v: entry?.reason || "", s: 3 }]);
+  }
+  rows.push([]);
+  rows.push(["구분", "AI가 더 찾은 점", "관련 과목", "근거", "제안"].map((v) => ({ v, s: 2 })));
+  if (!ai.findings?.length) rows.push([{ v: "", s: 4 }, { v: "더 찾은 점 없음", s: 3 }, { v: "", s: 3 }, { v: "", s: 3 }, { v: "", s: 3 }]);
+  for (const entry of ai.findings || []) {
+    rows.push([{ v: entry.level, s: entry.level === "확인필요" ? 9 : 4 }, { v: entry.title, s: 3 }, { v: [...entry.subjects, ...(entry.unknown || []).map((name) => `${name}(편제표에 없음)`)].join(", "), s: 3 },
+      { v: entry.reason, s: 3 }, { v: entry.suggestion, s: 3 }]);
+  }
+  return { rows, merges: ["A1:E1", "A2:E2", "A3:E3"], widths: [8, 48, 11, 11, 60] };
+}
+
 // ---- 앱 연결 (아래는 1단계 화면·저장에 연결한다)
 
 function planComplianceEscape(value) {
@@ -1105,7 +1264,7 @@ function planComplianceDialogs() {
   <dialog class="curriculum-subject-dialog plan-compliance-dialog" id="planComplianceDialog" aria-labelledby="planComplianceTitle">
     <form method="dialog">
       <h2 id="planComplianceTitle">교육과정 편제 점검표</h2>
-      <p class="plan-compliance-recheck"><button class="button" type="button" data-pc-action="recheck" title="지금 편제표 데이터로 바로 다시 계산합니다">다시 점검</button> <span id="planComplianceLastRun" role="status" aria-live="polite"></span></p>
+      <p class="plan-compliance-recheck"><button class="button" type="button" data-pc-action="recheck" title="지금 편제표 데이터로 바로 다시 계산합니다">다시 점검</button> <button class="button" type="button" data-pc-action="ai" id="planComplianceAiOpen" title="규칙 점검 결과를 AI가 다시 보고, 규칙이 놓칠 수 있는 점을 더 찾습니다(참고용)">AI로 검증</button> <span id="planComplianceLastRun" role="status" aria-live="polite"></span></p>
       <div id="planComplianceBody"></div>
       <div class="curriculum-version-dialog-actions">
         <button class="button" type="button" data-pc-action="settings">점검 기준 설정</button>
@@ -1237,6 +1396,14 @@ function renderPlanComplianceDialog({ fresh = false, compare = false } = {}) {
   }
   const counts = planComplianceCounts(report, saved);
   const extras = planComplianceItemExtras(result);
+  const aiStale = saved.ai ? planComplianceAiStale(result, saved.ai) : false;
+  const aiVerdict = (item) => {
+    const entry = saved.ai?.items?.[item.id];
+    if (!entry) return { badge: "", note: "" };
+    const word = PLAN_COMPLIANCE_AI_VERDICTS[entry.verdict];
+    return { badge: `<small class="plan-compliance-ai-verdict is-${entry.verdict}${aiStale ? " is-stale" : ""}" data-pc-ai-verdict="${entry.verdict}" title="${planComplianceEscape(entry.reason ? `AI 근거: ${entry.reason}` : "AI 판단")}">AI: ${word}</small>`,
+      note: entry.verdict !== "agree" && entry.reason ? `<small class="plan-compliance-ai-note">AI: ${planComplianceEscape(entry.reason)}</small>` : "" };
+  };
   const summary = `<p class="plan-compliance-summary" role="status"><span class="plan-compliance-chip is-ok">O ${counts["O"]}</span><span class="plan-compliance-chip is-check">확인필요 ${counts["확인필요"]}</span><span class="plan-compliance-chip is-self">자체 확인 ${counts["자체 확인"]}</span>${counts["해당 없음"] ? `<span class="plan-compliance-chip is-na">해당 없음 ${counts["해당 없음"]}</span>` : ""}${counts.acknowledged ? `<span class="plan-compliance-chip">인정 오류 ${counts.acknowledged}</span>` : ""}</p>`;
   const autoRows = report.items.map((item) => {
     const display = planComplianceDisplayStatus(item, saved);
@@ -1244,12 +1411,13 @@ function renderPlanComplianceDialog({ fresh = false, compare = false } = {}) {
     const canAck = item.status !== "해당 없음";
     const flash = planComplianceHighlight.key === plan.key && planComplianceHighlight.until > Date.now() && planComplianceHighlight.ids.has(item.id) ? " is-recheck-changed" : "";
     const targets = display.status === "확인필요" ? planComplianceItemTargets(report, item) : null;
+    const verdict = aiVerdict(item);
     const goto = targets ? `<button class="button button-quiet plan-compliance-goto" type="button" data-pc-goto="${item.id}" title="팝업을 닫고 편제표에서 ${planComplianceEscape(targets.label)}${planComplianceObjectParticle(targets.label)} 보여 줍니다">해당 위치로</button>` : "";
     return `<tr class="${planComplianceStatusClass(display.status)}${flash}" data-pc-item="${item.id}">
       <td class="plan-compliance-no">${item.no}</td><td class="plan-compliance-area">${planComplianceEscape(item.area)}</td>
       <td>${planComplianceEscape(item.text)}${item.hint ? `<small>※ ${planComplianceEscape(item.hint)}</small>` : ""}</td>
-      <td class="plan-compliance-result"><b>${planComplianceEscape(display.status)}</b>${display.acknowledged ? `<small>인정(원래 ${planComplianceEscape(item.status)})</small>` : ""}${goto}</td>
-      <td class="plan-compliance-note">${planComplianceEscape(item.note)}${extras[item.id] ? `<small class="plan-compliance-extra">${planComplianceEscape(extras[item.id])}</small>` : ""}</td>
+      <td class="plan-compliance-result"><b>${planComplianceEscape(display.status)}</b>${display.acknowledged ? `<small>인정(원래 ${planComplianceEscape(item.status)})</small>` : ""}${goto}${verdict.badge}</td>
+      <td class="plan-compliance-note">${planComplianceEscape(item.note)}${extras[item.id] ? `<small class="plan-compliance-extra">${planComplianceEscape(extras[item.id])}</small>` : ""}${verdict.note}</td>
       <td class="plan-compliance-ack">${canAck ? `<label><input type="checkbox" data-pc-ack="${item.id}"${ack.on ? " checked" : ""} aria-label="${item.no}번 인정 오류"> 인정</label>` : ""}</td>
       <td class="plan-compliance-reason">${canAck ? `<input type="text" maxlength="300" data-pc-ack-reason="${item.id}" value="${planComplianceEscape(ack.reason || "")}" placeholder="의도한 편성 사유" aria-label="${item.no}번 인정 오류 사유">` : ""}${canAck && item.id === "a7" ? `<button class="button button-quiet plan-compliance-suggest" type="button" data-pc-suggest="${item.id}" title="${planComplianceEscape(PLAN_COMPLIANCE_KEM_SUGGESTION)}">제안 문구 넣기</button>` : ""}</td>
     </tr>`;
@@ -1262,7 +1430,7 @@ function renderPlanComplianceDialog({ fresh = false, compare = false } = {}) {
       <td class="plan-compliance-note">${planComplianceEscape(item.hint || "")}</td>
       <td colspan="2"><input type="text" maxlength="300" data-pc-self-memo="${item.id}" value="${planComplianceEscape(entry.memo || "")}" placeholder="메모" aria-label="자체 점검 ${item.no}번 메모"></td></tr>`;
   }).join("");
-  body.innerHTML = `${source}${planComplianceRevisionNote(result)}${planComplianceSourcesHtml(report)}${summary}
+  body.innerHTML = `${source}${planComplianceRevisionNote(result)}${planComplianceSourcesHtml(report)}${summary}${planComplianceAiHtml(result, saved.ai, aiStale)}
     <div class="plan-compliance-table-wrap"><table class="plan-compliance-table">
       <thead><tr><th>연번</th><th>영역</th><th>점검 내용</th><th>점검 결과</th><th>비고</th><th>인정오류</th><th>인정오류 사유</th></tr></thead>
       <tbody><tr class="plan-compliance-section"><th colspan="7">편성과목 기반 자동점검</th></tr>${autoRows}
@@ -1371,6 +1539,77 @@ function renderPlanComplianceStats() {
     <p class="note">학생 이수 최소~최대는 모든 선택과목군(택n)의 택 수를 채우면서 <b>같은 과목은 한 번만</b> 고르는 경우로 정확히 계산합니다(같은 과목이 1·2학기 묶음에 모두 있어도 두 번 세지 않음). 학기 칸의 '선택 a~b'는 그 학기 묶음만 본 값입니다. 소인수·공동(학기 칸 메모, 순증) 과목은 합계에 넣지 않습니다. 국어·수학·영어 81학점은 편성 단계 최대로 보며, 학생이 실제로 고른 과목 기준은 2단계 이수학점 점검에서 경고합니다.</p>`;
 }
 
+// ---- AI 검증(앱 연결): 연결·설정·진행 팝업은 6·7단계 AI 편성과 같은 ai-scheduler.js 팝업(#aiSchedulerDialog, kind "compliance")을 쓴다.
+let planComplianceAiKey = "";
+
+function planComplianceAiMeta(result) {
+  return { type: result.plan.type, year: result.plan.year, rules: planComplianceAppRules() };
+}
+
+// 검증 뒤 편제표·기준·점검 결과가 바뀌었는지(문제 요약 서명이 다르면 지난 결과).
+function planComplianceAiStale(result, ai) {
+  return planComplianceAiSignature(planComplianceAiProblem(result.report, planComplianceAiMeta(result))) !== ai?.sig;
+}
+
+function planComplianceAiHtml(result, ai, stale) {
+  if (!ai) return "";
+  const counts = planComplianceAiCounts(ai);
+  const when = ai.at ? new Date(ai.at) : null;
+  const time = when && !Number.isNaN(when.getTime()) ? `${when.getMonth() + 1}/${when.getDate()} ${planComplianceTimeText(when)}` : "";
+  const head = [`AI 검증${time ? ` ${time}` : ""}`, counts.disagree ? `다르게 본 항목 ${counts.disagree}` : "모든 항목 결과에 동의",
+    counts.findings ? `더 찾은 점 ${counts.findings}${counts.check ? `(확인필요 ${counts.check})` : ""}` : "더 찾은 점 없음",
+    ...(stale ? ["지난 결과 — 다시 검증 필요"] : [])].join(" · ");
+  const findings = (ai.findings || []).map((entry) => `<li class="${entry.level === "확인필요" ? "is-check" : "is-info"}" data-pc-ai-finding="${planComplianceEscape(entry.level)}">
+      <b>${planComplianceEscape(entry.level)}</b> ${planComplianceEscape(entry.title)}${entry.subjects.length ? ` <span class="plan-compliance-ai-subjects">${planComplianceEscape(entry.subjects.join(", "))}</span>` : ""}
+      ${entry.reason ? `<small>${planComplianceEscape(entry.reason)}</small>` : ""}${entry.suggestion ? `<small>제안: ${planComplianceEscape(entry.suggestion)}</small>` : ""}
+      ${entry.unknown?.length ? `<small class="plan-compliance-ai-unknown">편제표에 없는 과목: ${planComplianceEscape(entry.unknown.join(", "))}</small>` : ""}</li>`).join("");
+  return `<details class="plan-compliance-ai" id="planComplianceAi" data-stale="${stale ? "1" : "0"}"${stale ? "" : " open"}>
+    <summary>${planComplianceEscape(head)}</summary>
+    ${stale ? '<p class="plan-compliance-notice">검증한 뒤 편제표나 점검 결과가 바뀌었습니다. 아래는 지난 결과입니다 — 위의 \'AI로 검증\'으로 다시 검증하세요.</p>' : ""}
+    ${ai.unresolved ? `<p class="note">AI 답 가운데 편제표와 맞지 않는 곳 ${ai.unresolved}건은 고쳐 받지 못해 그대로 표시합니다.</p>` : ""}
+    ${ai.summary ? `<p class="plan-compliance-ai-summary">${planComplianceEscape(ai.summary)}</p>` : ""}
+    ${findings ? `<ol class="plan-compliance-ai-findings">${findings}</ol>` : ""}
+    <p class="note">AI 결과는 참고용입니다. 점검 결과(O·확인필요)와 인정 오류는 앱 규칙 계산 그대로이며, 항목별 AI 판단은 점검 결과 칸의 'AI:' 표시에 있습니다.</p>
+  </details>`;
+}
+
+function planComplianceAiOpen() {
+  if (typeof aiSchedulerOpen !== "function") {
+    if (typeof showAppToast === "function") showAppToast("AI 연결 기능을 불러오지 못했습니다. 화면을 새로 고쳐 보세요.");
+    return;
+  }
+  planComplianceAiKey = planComplianceDialogKey;
+  aiSchedulerOpen("compliance");
+}
+
+// ai-scheduler.js aiSchedulerStart가 부른다(kind "compliance"). 돌려주는 값 = 팝업에 보일 마침 문장.
+async function planComplianceAiRun() {
+  const key = planComplianceAiKey || planComplianceDialogKey;
+  const result = planComplianceFor(key, { fresh: true });
+  if (!result) throw new Error("편제표 데이터가 없습니다.");
+  if (result.plan.type !== "annual" && result.report.revision.revision === "2015") throw new Error("2015 개정 교육과정 편제표는 점검 대상이 아닙니다.");
+  const problem = planComplianceAiProblem(result.report, planComplianceAiMeta(result));
+  const options = aiSchedulerLoopOptions();
+  const outcome = await aiSchedulerLoop({
+    ...options, rounds: Math.min(2, Math.max(1, Number(options.rounds) || 1)),
+    system: PLAN_COMPLIANCE_AI_SYSTEM, schema: PLAN_COMPLIANCE_AI_SCHEMA, problem,
+    evaluate: async (answer) => {
+      const checked = planComplianceAiCheck(result.report, answer);
+      return { review: checked, payload: checked.clean };
+    }
+  });
+  if (!outcome.best) throw new Error(outcome.history.find((item) => item.error)?.error || "AI 답을 받지 못했습니다.");
+  const clean = outcome.best.payload;
+  const config = typeof aiSchedulerConfig === "function" ? aiSchedulerConfig() : {};
+  planComplianceSave(key, (plan) => {
+    plan.ai = { at: new Date().toISOString(), model: config.model || "", sig: planComplianceAiSignature(problem), ...clean,
+      unresolved: outcome.best.review.lines.length, rounds: outcome.history.length };
+  });
+  if (document.getElementById("planComplianceDialog")?.open && planComplianceDialogKey === key) renderPlanComplianceDialog();
+  const counts = planComplianceAiCounts(planComplianceSaved(key).ai);
+  return `AI 검증을 점검표에 표시했습니다 — 다르게 본 항목 ${counts.disagree}개, 더 찾은 점 ${counts.findings}개${counts.check ? `(확인필요 ${counts.check})` : ""}. 이 창을 닫으면 점검표에서 볼 수 있습니다.`;
+}
+
 function planComplianceFileName(plan) {
   return `${plan.label.replace(/[()]/g, "").replace(/\s+/g, "_")}_편제점검표.xlsx`;
 }
@@ -1381,9 +1620,12 @@ function exportPlanCompliance() {
   const { report, plan } = result;
   const sheet = planComplianceSheetRows(report, planComplianceSaved(plan.key), `${plan.label} 교육과정 편제 점검표`, planComplianceItemExtras(result));
   const statsSheet = planComplianceStatsRows(report, `${plan.label} 교과(군) 편성 통계`);
+  const ai = planComplianceSaved(plan.key).ai;
+  const aiSheet = ai ? planComplianceAiSheetRows(report, ai, `${plan.label} AI 검증(참고)`, planComplianceAiStale(result, ai)) : null;
   downloadBlob(createWorkbookBlob([
     { name: "점검표", rows: sheet.rows, merges: sheet.merges, widths: sheet.widths, freeze: "A4" },
-    { name: "교과(군) 통계", rows: statsSheet.rows, widths: statsSheet.widths, merges: ["A1:P1"], freeze: "B4" }
+    { name: "교과(군) 통계", rows: statsSheet.rows, widths: statsSheet.widths, merges: ["A1:P1"], freeze: "B4" },
+    ...(aiSheet ? [{ name: "AI 검증", rows: aiSheet.rows, merges: aiSheet.merges, widths: aiSheet.widths, freeze: "A6" }] : [])
   ]), planComplianceFileName(plan));
   if (typeof showAppToast === "function") showAppToast("편제 점검표를 엑셀로 내려받았습니다.");
 }
@@ -1641,6 +1883,7 @@ function initPlanCompliance() {
     const action = event.target.closest("[data-pc-action]")?.dataset.pcAction;
     if (action === "settings") openPlanComplianceSettings();
     if (action === "recheck") { renderPlanComplianceDialog({ fresh: true, compare: true }); planComplianceSyncScreen(); }
+    if (action === "ai") planComplianceAiOpen();
     const goto = event.target.closest("[data-pc-goto]");
     if (goto) { planComplianceGoto(planComplianceDialogKey, goto.dataset.pcGoto); return; }
     const suggest = event.target.closest("[data-pc-suggest]");
