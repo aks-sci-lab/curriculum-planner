@@ -143,7 +143,8 @@ test("solving every group of a semester together: inputs skip saved occupancy, v
   const input = plain(ctx.classSectionsBuildInput("1", group, entry, { noOccupied: true }));
   assert.deepEqual(input.occupied, []);
   assert.equal(input.noOccupied, undefined);
-  assert.match(view, /id="classSectionsSolveSemester"[\s\S]*?>자동 편성</);
+  assert.match(view, /id="classSectionsSolveSemester"[\s\S]*?>앱 계산\(예비\)</);
+  assert.match(view, /id="classSectionsAi"[^>]*data-ai-schedule="sections"/);
   assert.match(view, /kind: "solveAll"/);
 });
 

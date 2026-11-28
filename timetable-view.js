@@ -1829,7 +1829,8 @@ function timetableRunBarHtml(result, saved, stale) {
     : saved ? (stale ? "조건이나 자료가 바뀌었습니다 — 아래 결과는 바뀌기 전 것입니다." : "아래 결과는 지금 조건·자료로 계산한 것입니다.")
       : result.counts.fail ? "조건을 다 지킬 수 없어도 계산은 됩니다 — 못 지킨 조건은 결과에 목록으로 나옵니다." : "두 학기를 함께 계산합니다(보통 1분 안, 길어도 3분).";
   return `<section class="tt-run" id="timetableRunBar" data-state="${blocked ? "blocked" : saved ? (stale ? "stale" : "done") : "idle"}">
-    <button class="button primary" type="button" id="timetableRun"${blocked ? " disabled" : ""}>${saved ? "시간표 다시 계산" : "시간표 계산"}</button>
+    <button class="button primary" type="button" id="timetableAi" data-ai-schedule="timetable"${blocked ? " disabled" : ""} title="AI가 요일·교시와 담당 교사를 정하고, 앱이 조건을 검사해 고칠 곳을 다시 AI에게 보냅니다.">${saved ? "AI로 다시 편성" : "AI로 편성"}</button>
+    <button class="button" type="button" id="timetableRun"${blocked ? " disabled" : ""} title="AI 없이 앱의 자동 계산으로 만듭니다(예비).">${saved ? "앱으로 다시 계산(예비)" : "앱으로 시간표 계산(예비)"}</button>
     ${saved && !stale && !blocked ? '<button class="button" type="button" id="timetableRunMore" title="지금 결과는 그대로 두고 다른 씨앗으로 한 번 더 계산합니다. 더 나은 답이 나올 때만 바꿉니다.">더 오래 계산(나아질 때만 바꿈)</button>' : ""}
     <span class="cs-note${stale ? " is-warn" : ""}" id="timetableRunNote">${timetableEsc(note)}</span></section>`;
 }

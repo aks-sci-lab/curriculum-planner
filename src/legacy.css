@@ -2928,3 +2928,14 @@ dialog h2 { font-size: 17px; letter-spacing: -.3px; }
 .panel-title-row .panel-help-button + .panel-help-button, .round-toolbar .panel-help-button + .panel-help-button { margin-left:0; }
 .cs-classes-row { align-items:center; }
 .cs-classes-row .cs-note[title] { cursor:help; }
+
+    /* AI 편성 팝업(ai-scheduler.js) */
+    .ai-dialog { width:min(620px, calc(100vw - 24px)); }
+    .ai-dialog h2 { margin:0 0 8px; font-size:18px; }
+    .ai-dialog .ai-actions { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 8px; }
+    .ai-dialog .ai-progress { min-height:20px; font-size:13px; color:#33415c; }
+    .ai-dialog .ai-log { margin:6px 0 10px; padding-left:20px; font-size:13px; }
+    .ai-dialog .ai-settings { margin-top:10px; border-top:1px solid var(--line); padding-top:8px; }
+    .ai-dialog .ai-settings summary { cursor:pointer; font-weight:600; font-size:13px; }
+    .ai-dialog .ai-settings label { display:flex; align-items:center; gap:8px; margin:8px 0; font-size:13px; }
+    .ai-dialog .ai-settings input, .ai-dialog .ai-settings select { flex:1; height:30px; border:1px solid var(--line); border-radius:6px; padding:0 8px; }
