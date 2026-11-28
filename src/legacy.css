@@ -2209,6 +2209,23 @@ button.prereq-badge:hover, button.prereq-badge:focus-visible { background: #f9d6
 .plan-autoname-toggle { display: flex; align-items: center; gap: 6px; margin: 6px 0 8px; font-size: 13px; }
 .plan-compliance-recheck { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 12px; color: #475467; }
 .plan-compliance-recheck .button { min-height: 26px; padding: 0 10px; }
+/* AI 검증(참고): 점검표 위 접는 상자 + 점검 결과 칸의 'AI:' 표시 */
+.plan-compliance-ai { margin: 6px 0 8px; padding: 6px 10px; border: 1px solid #c9d6ee; border-radius: 8px; background: #f5f8fe; font-size: 13px; }
+.plan-compliance-ai[data-stale="1"] { border-color: #e3e7ee; background: #f7f8fa; color: #5b6474; }
+.plan-compliance-ai summary { cursor: pointer; font-weight: 600; color: #2c4f9e; }
+.plan-compliance-ai-summary { margin: 6px 0; line-height: 1.5; }
+.plan-compliance-ai-findings { margin: 4px 0 6px; padding-left: 20px; max-height: 220px; overflow: auto; }
+.plan-compliance-ai-findings li { margin: 3px 0; line-height: 1.45; }
+.plan-compliance-ai-findings li b { margin-right: 4px; padding: 0 6px; border-radius: 8px; background: #eef2f8; color: #344462; font-size: 11px; }
+.plan-compliance-ai-findings li.is-check b { background: #ffedd5; color: #9a3412; }
+.plan-compliance-ai-findings small { display: block; color: #475467; }
+.plan-compliance-ai-subjects { color: #2c4f9e; }
+.plan-compliance-ai-unknown { color: #9a3412 !important; }
+.plan-compliance-table small.plan-compliance-ai-verdict { display: inline-block; margin-top: 3px; padding: 0 6px; border-radius: 8px; background: #e2f4ea; color: #1f6b47; font-weight: 600; }
+.plan-compliance-table small.plan-compliance-ai-verdict.is-disagree { background: #ffedd5; color: #9a3412; }
+.plan-compliance-table small.plan-compliance-ai-verdict.is-unsure { background: #eceff4; color: #5b6474; }
+.plan-compliance-table small.plan-compliance-ai-verdict.is-stale { opacity: .55; }
+.plan-compliance-table small.plan-compliance-ai-note { margin-top: 3px; color: #9a3412; }
 .plan-compliance-goto { display: block; margin-top: 3px; min-height: 20px; padding: 0 6px; font-size: 11px; white-space: nowrap; }
 .plan-compliance-table tr.is-recheck-changed td { animation: plan-recheck-flash 2.4s ease-out; }
 @keyframes plan-recheck-flash { 0%, 40% { background-color: #fde68a; } 100% { background-color: transparent; } }
