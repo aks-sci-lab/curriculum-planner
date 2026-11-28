@@ -111,6 +111,44 @@ test("되돌려 보내기: 첫 안의 위반을 문장으로 보내고, 고친 �
   assert.deepEqual([body.model, body.stream, body.output_config.format.type], ["claude-opus-5-5", true, "json_schema"]);
 });
 
+test("나눠 묻기: 학년마다 차례로, 앞 학년 교사 시각은 busy로, 다시 물을 땐 위반이 있는 학년만, 교사 이름은 id로", async () => {
+  const ctx = context();
+  const inputs = { 1: small() };
+  const good = planFrom(plainFromCtx(ctx, inputs));
+  const problem = ctx.aiSchedulerTimetableProblem(inputs);
+  const parts = plain(ctx.aiSchedulerTimetableParts(problem));
+  assert.deepEqual(parts.map((part) => part.key), ["1:1", "1:2", "1:3"]);
+  const answerFor = (grade, broken) => {
+    const part = parts.find((item) => item.grade === grade);
+    const lessons = good.semesters[0].lessons.filter((item) => part.lessonIds.includes(item.id)).map((item) => ({ ...item }));
+    if (broken) lessons.find((item) => item.id === "1수학@1-1").slots = [...lessons.find((item) => item.id === "1국어@1-1").slots];
+    return JSON.stringify({ note: "", lessons, blocks: good.semesters[0].blocks.filter((item) => part.blockIds.includes(item.id)), creative: [] });
+  };
+  const requests = [];
+  const outcome = await ctx.aiSchedulerPartsLoop({
+    system: ctx.AI_SCHEDULER_TIMETABLE_SYSTEM, schema: ctx.AI_SCHEDULER_TIMETABLE_SCHEMA, problem, rounds: 3,
+    transport: async (request) => {
+      const data = JSON.parse(request.messages[0].content[0].text.replace(/^자료\(JSON\):\n/, ""));
+      requests.push({ data, messages: plain(request.messages) });
+      return answerFor(data.part.grade, data.part.grade === "1" && requests.length === 1);
+    },
+    evaluate: async (plan) => {
+      const result = ctx.timetableSolve(ctx.aiSchedulerTimetableApply(inputs, plan), { seed: 1, iterations: 0, rounds: 0 });
+      return { review: ctx.aiSchedulerTimetableReview(result, ctx.timetableValidate(inputs, result)), payload: result };
+    }
+  });
+  assert.deepEqual(requests.map((item) => item.data.part.grade), ["1", "2", "3", "1"], "1회차는 세 학년, 2회차는 위반이 있는 1학년만");
+  assert.ok(requests[0].data.lessons.every((lesson) => lesson.classId.startsWith("1-")), "그 학년 수업만 보낸다");
+  assert.ok(requests[1].data.teachers.some((teacher) => teacher.busy?.length), "앞 학년이 정한 교사 시각을 busy로");
+  assert.equal(requests[3].messages[1].role, "assistant");
+  assert.match(requests[3].messages[2].content, /1학기 1학년/);
+  assert.deepEqual([outcome.best.round, outcome.best.review.ok], [2, true]);
+  // 검증기 문장의 교사 이름은 id로 바꿔 보낸다
+  const review = plain(ctx.aiSchedulerTimetableReview({ violations: [{ semester: "1", rule: "maxPerDay", level: "hard", kind: "teacher", id: "국어1", cause: "홍길동 교사 월요일 5시간(하루 최대 4)." }] }, { errors: [] }, [["홍길동", "국어1"]]));
+  assert.ok(!review.lines.join("").includes("홍길동"));
+  assert.match(review.lines[0], /국어1/);
+});
+
 function plainFromCtx(ctx, inputs) { return plain(ctx.timetableSolve(inputs, { seed: 3, iterations: 60000 })); }
 
 test("되돌려 보내기: JSON이 아닌 답·전송 실패", async () => {

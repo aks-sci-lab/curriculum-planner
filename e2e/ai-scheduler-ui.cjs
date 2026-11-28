@@ -36,6 +36,7 @@ const sse = (text) => [
   page.on("dialog", (d) => d.accept());
   const requests = [];
   let bridgeOn = false;
+  let fakeTimetable = null;
   const answerFor = async (body) => {
     const problem = JSON.parse(String(body.messages?.[0]?.content?.[0]?.text || "").replace(/^자료\(JSON\):\n/, ""));
     let answer;
@@ -51,14 +52,15 @@ const sse = (text) => [
         }) };
       }) };
     } else {
-      // 7단계: 앱 풀이기 배치를 AI 답 모양으로(가짜 AI가 '좋은 답'을 내는 흉내 — 검사·저장 흐름은 화면이 함)
-      answer = await page.evaluate(() => {
+      // 7단계(학기·학년 part마다 한 번): 앱 풀이기 배치를 그 part의 AI 답 모양으로(가짜 AI가 '좋은 답'을 내는 흉내 — 검사·저장 흐름은 화면이 함)
+      if (!fakeTimetable) fakeTimetable = await page.evaluate(() => {
         const prepared = timetableSolveInputs();
-        const result = timetableSolve(prepared.inputs, { seed: 3, iterations: 40000 });
-        return { note: "가짜 AI", semesters: Object.entries(result.layers).map(([semester, layer]) => ({ semester,
-          lessons: Object.entries(layer.lessons).map(([id, item]) => ({ id, slots: item.slots.filter(Boolean), teacherId: item.teacherId || "" })),
-          blocks: Object.entries(layer.blocks).map(([id, item]) => ({ id, slots: item.slots.filter(Boolean) })), creative: [] })) };
+        return timetableSolve(prepared.inputs, { seed: 3, iterations: 40000 }).layers;
       });
+      const layer = fakeTimetable[problem.part.semester];
+      answer = { note: "가짜 AI",
+        lessons: problem.lessons.map((lesson) => ({ id: lesson.id, slots: (layer.lessons[lesson.id]?.slots || []).filter(Boolean), teacherId: layer.lessons[lesson.id]?.teacherId || "" })),
+        blocks: problem.blocks.map((block) => ({ id: block.id, slots: (layer.blocks[block.id]?.slots || []).filter(Boolean) })), creative: [] };
     }
     return answer;
   };
@@ -119,6 +121,8 @@ const sse = (text) => [
   const viaCli = await runOnce("CLI");
   check(viaCli.length > 0 && viaCli.every((item) => item.via === "cli") && viaCli[0].body.schema?.type === "object" && viaCli[0].body.system, "CLI: 연결 프로그램으로 시스템 문장·형식·대화를 보냄");
   check(!/"name"\s*:/.test(JSON.stringify(viaCli[0].body.messages)), "요청 자료에 이름 칸 없음");
+  const partsAsked = viaCli.map((item) => JSON.parse(item.body.messages[0].content[0].text.replace(/^자료\(JSON\):\n/, "")).part);
+  check(partsAsked.length > 1 && partsAsked.every((part) => part?.semester && part?.grade), "7단계는 학기·학년(part)마다 나눠 물음", partsAsked.map((part) => `${part?.semester}:${part?.grade}`).join(" "));
   await dialog.screenshot({ path: path.join(OUT, "02-dialog-done.png") });
   // API 키 방식으로 바꾸기
   await dialog.locator("#aiSchedulerSettings summary").click().catch(() => {});

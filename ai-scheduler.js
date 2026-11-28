@@ -70,28 +70,28 @@ function aiSchedulerTimetableProblem(inputs) {
 }
 
 const AI_SCHEDULER_TIMETABLE_SYSTEM = [
-  "당신은 한국 고등학교 시간표 담당 교사를 돕습니다. 주어진 자료와 조건으로 학기별 주간 시간표 배치를 정합니다.",
+  "당신은 한국 고등학교 시간표 담당 교사를 돕습니다. 학교 시간표를 학기·학년 단위로 나눠 차례로 정하며, 이번 요청은 자료의 한 학기·한 학년(part)만 정합니다.",
   "칸 표기: '월3' = 월요일 3교시(그 학년 기준). 학년마다 점심 위치(lunchAfter = 점심 앞 교시 수)가 다를 수 있어 교사 겹침은 '실제 시각'으로 셉니다:",
   "실제 시각 = '요일-n', n = 교시 ≤ lunchAfter 이면 교시, 아니면 교시 + 1. 점심 칸의 실제 시각은 '요일-(lunchAfter+1)'. 예: lunchAfter 4인 학년의 월5 = 월-6, lunchAfter 3인 학년의 월4 = 월-5.",
   "teachers[].unavailable·everyoneBusy는 실제 시각 목록입니다. everyoneBusy 시각에는 어떤 교사도 세우지 않습니다.",
+  "teachers[].busy = 그 교사가 다른 학년 수업으로 이미 서는 실제 시각입니다. 그 시각에는 세우지 않고, 하루 최대·연강·점심·주당 시수를 셀 때 busy도 함께 셉니다. venueBusy = 다른 학년이 이미 쓰는 장소 시각(장소 → 실제 시각 → 쓰는 수).",
+  "firstSemester가 있으면(2학기를 1학기와 같은 칸으로 하는 학교) 같은 id의 수업·블록은 그 칸과 교사를 되도록 그대로 씁니다.",
   "fixedTimes·pinned가 있는 블록·수업·창체는 그 칸 그대로 둡니다. 창체(creative)는 byClass면 반마다 따로 놓고 앱이 채우므로 비워 두되 그만큼 칸을 남기고, 아니면 학년 전체 같은 칸(gradeHours)을 creative 항목으로 정합니다.",
-  "답은 JSON 형식 하나로만. 모든 학기·모든 수업(lessons)·블록(blocks)을 빠짐없이 넣습니다. lessons[].teacherId는 그 수업의 candidates 가운데 하나(fixedTeacher가 있으면 그 교사)입니다.",
-  "앱이 결과를 검사해 위반을 돌려주면, 앞 답에서 위반이 생긴 부분을 고친 전체 답을 다시 냅니다."
+  "답은 JSON 형식 하나로만. 이 part의 모든 수업(lessons)·블록(blocks)을 빠짐없이 넣습니다. lessons[].teacherId는 그 수업의 candidates 가운데 하나(fixedTeacher가 있으면 그 교사)입니다.",
+  "앱이 학교 전체를 검사해 이 part와 관련된 위반을 돌려주면, 앞 답에서 위반이 생긴 부분을 고친 이 part의 전체 답을 다시 냅니다."
 ].join("\n");
 
+// 한 part(학기·학년)의 답. 앱이 part 답을 모아 { semesters: [{ semester, lessons, blocks, creative }] } 안으로 합친다.
 const AI_SCHEDULER_TIMETABLE_SCHEMA = {
-  type: "object", additionalProperties: false, required: ["semesters", "note"],
+  type: "object", additionalProperties: false, required: ["lessons", "blocks", "creative", "note"],
   properties: {
     note: { type: "string" },
-    semesters: { type: "array", items: { type: "object", additionalProperties: false, required: ["semester", "lessons", "blocks", "creative"], properties: {
-      semester: { type: "string" },
-      lessons: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "slots", "teacherId"], properties: {
-        id: { type: "string" }, slots: { type: "array", items: { type: "string" } }, teacherId: { type: "string" } } } },
-      blocks: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "slots"], properties: {
-        id: { type: "string" }, slots: { type: "array", items: { type: "string" } } } } },
-      creative: { type: "array", items: { type: "object", additionalProperties: false, required: ["grade", "slots"], properties: {
-        grade: { type: "string" }, slots: { type: "array", items: { type: "string" } } } } }
-    } } }
+    lessons: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "slots", "teacherId"], properties: {
+      id: { type: "string" }, slots: { type: "array", items: { type: "string" } }, teacherId: { type: "string" } } } },
+    blocks: { type: "array", items: { type: "object", additionalProperties: false, required: ["id", "slots"], properties: {
+      id: { type: "string" }, slots: { type: "array", items: { type: "string" } } } } },
+    creative: { type: "array", items: { type: "object", additionalProperties: false, required: ["grade", "slots"], properties: {
+      grade: { type: "string" }, slots: { type: "array", items: { type: "string" } } } } }
   }
 };
 
@@ -128,7 +128,9 @@ function aiSchedulerTimetableApply(inputs, plan) {
 }
 
 // 결과 + 검증 → 점수(작을수록 좋음)와 AI에게 돌려줄 문장. 절대 조건 오류 > 못 넣은·고정 못 지킨 수업 > '반드시' 위반 > 담당 교사 없음 > '되도록' 위반.
-function aiSchedulerTimetableReview(result, validation) {
+// names = [[교사 이름, id], …]: 검증기 문장의 교사 이름을 id로 바꿔 보낸다(AI에게 교사 이름을 보내지 않음).
+// 문장마다 { semester, classIds, teacherIds }(items)를 함께 돌려줘 학년(part)별로 나눠 보낼 수 있게 한다.
+function aiSchedulerTimetableReview(result, validation, names = []) {
   const errors = validation?.errors || [];
   const violations = result?.violations || [];
   const hard = violations.filter((item) => item.level === "hard");
@@ -138,14 +140,149 @@ function aiSchedulerTimetableReview(result, validation) {
   const noTeacherHours = noTeacher.reduce((sum, item) => sum + (Number(item.hours) || 0), 0);
   const unplaced = (result?.unplaced || []).length;
   const score = errors.length * 100000 + (unplaced + missed.length) * 10000 + hard.length * 100 + noTeacherHours * 10 + soft.length;
-  const lines = [
-    ...errors.slice(0, 40).map((item) => `[절대 조건] ${item.semester ? `${item.semester}학기 ` : ""}${item.text}`),
-    ...missed.slice(0, 40).map((text) => `[배치 실패] ${text}`),
-    ...hard.slice(0, 60).map((item) => `[반드시] ${item.semester ? `${item.semester}학기 ` : ""}${item.cause}`),
-    ...noTeacher.slice(0, 30).map((item) => `[담당 교사 없음] ${item.semester}학기 ${item.classId ? `${item.classId}반 ` : ""}${item.subject} ${item.hours}시간${item.reason ? ` (${item.reason})` : ""}`),
-    ...soft.slice(0, 20).map((item) => `[되도록] ${item.semester ? `${item.semester}학기 ` : ""}${item.cause}`)
+  const swaps = [...names].filter(([name, id]) => name && id && name !== id).sort((a, b) => String(b[0]).length - String(a[0]).length);
+  const hide = (text) => swaps.reduce((out, [name, id]) => out.split(String(name)).join(String(id)), String(text ?? ""));
+  const teacherIdsIn = (text) => swaps.filter(([name, id]) => String(text).includes(name) || String(text).includes(id)).map(([, id]) => String(id));
+  // 반·학기를 따로 모르는 문장(검증기·풀이기 알림)은 글에서 'n학기'·'2-3반'을 읽는다.
+  const item = (semester, text, extra = {}) => ({
+    semester: String(semester || String(text).match(/(\d)학기/)?.[1] || ""), text: hide(text),
+    classIds: extra.classIds?.length ? extra.classIds : [...new Set([...String(text).matchAll(/(\d+-\d+)반/g)].map((match) => match[1]))],
+    teacherIds: extra.teacherIds || teacherIdsIn(text) });
+  const violationItem = (prefix, entry) => item(entry.semester, `${prefix} ${entry.semester ? `${entry.semester}학기 ` : ""}${entry.kind === "teacher" ? `[${entry.id}] ` : ""}${entry.cause}`,
+    entry.kind === "teacher" ? { teacherIds: [String(entry.id)] } : entry.kind === "class" ? { classIds: [String(entry.id)] } : {});
+  const items = [
+    ...errors.slice(0, 40).map((entry) => item(entry.semester, `[절대 조건] ${entry.semester ? `${entry.semester}학기 ` : ""}${entry.text}`)),
+    ...missed.slice(0, 40).map((text) => item("", `[배치 실패] ${text}`)),
+    ...hard.slice(0, 60).map((entry) => violationItem("[반드시]", entry)),
+    ...noTeacher.slice(0, 30).map((entry) => item(entry.semester, `[담당 교사 없음] ${entry.semester}학기 ${entry.classId ? `${entry.classId}반 ` : ""}${entry.subject} ${entry.hours}시간${entry.reason ? ` (${entry.reason})` : ""}`, { classIds: entry.classId ? [String(entry.classId)] : [] })),
+    ...soft.slice(0, 20).map((entry) => violationItem("[되도록]", entry))
   ];
-  return { score, ok: !errors.length && !unplaced && !missed.length && !hard.length, counts: { errors: errors.length, unplaced: unplaced + missed.length, hard: hard.length, soft: soft.length, noTeacherHours }, lines };
+  return { score, ok: !errors.length && !unplaced && !missed.length && !hard.length, counts: { errors: errors.length, unplaced: unplaced + missed.length, hard: hard.length, soft: soft.length, noTeacherHours }, lines: items.map((entry) => entry.text), items };
+}
+
+// ---- 7단계: 학기·학년(part)으로 나눠 묻기 ----
+// 학교 전체를 한 답으로 받으면 출력 한도(64,000토큰)를 넘는다(실제 학교 자료로 확인, 2026-11-28). 학기마다 학년을 차례로 묻고,
+// 앞 학년이 정한 교사·장소 시각을 다음 학년에 busy로 넘긴다. part 답은 하나의 안(plan.semesters)으로 합쳐 지금 적용·검증을 그대로 쓴다.
+function aiSchedulerTimetableParts(problem) {
+  const parts = [];
+  for (const semester of problem?.semesters || []) {
+    for (const grade of semester.grades || []) {
+      const classes = new Set((grade.classes || []).map(String));
+      const lessons = (semester.lessons || []).filter((lesson) => classes.has(String(lesson.classId)));
+      const blocks = (semester.blocks || []).filter((block) => String(block.grade) === String(grade.grade));
+      if (!lessons.length && !blocks.length) continue;
+      const teachers = new Set();
+      for (const lesson of lessons) for (const id of [...(lesson.candidates || []), ...(lesson.support || []), lesson.fixedTeacher].filter(Boolean)) teachers.add(String(id));
+      for (const block of blocks) for (const section of block.sections || []) for (const id of [...(section.candidates || []), section.fixedTeacher].filter(Boolean)) teachers.add(String(id));
+      parts.push({ key: `${semester.semester}:${grade.grade}`, semester: String(semester.semester), grade: String(grade.grade), label: `${semester.semester}학기 ${grade.grade}학년`,
+        classIds: [...classes], lessonIds: lessons.map((lesson) => String(lesson.id)), blockIds: blocks.map((block) => String(block.id)), teacherIds: [...teachers] });
+    }
+  }
+  return parts;
+}
+
+// 지금까지 모은 안(plan)에서 한 학기의 교사·장소가 서는 실제 시각(skip part 제외). 블록 분반은 정해진 교사(또는 후보가 하나뿐인 교사).
+function aiSchedulerTimetableBusy(problem, plan, semester, skip) {
+  const info = (problem?.semesters || []).find((item) => String(item.semester) === String(semester));
+  const mine = (plan?.semesters || []).find((item) => String(item.semester) === String(semester));
+  const teachers = new Map();
+  const venues = {};
+  if (!info || !mine) return { teachers, venues };
+  const gradeOfClass = new Map();
+  const lunchOf = new Map();
+  for (const grade of info.grades || []) { lunchOf.set(String(grade.grade), Number(grade.lunchAfter) || 4); for (const id of grade.classes || []) gradeOfClass.set(String(id), String(grade.grade)); }
+  const real = (grade, slot) => {
+    const match = String(slot).match(/^(\D+?)(\d+)$/);
+    if (!match) return "";
+    const period = Number(match[2]);
+    return `${match[1]}-${period <= (lunchOf.get(grade) ?? 4) ? period : period + 1}`;
+  };
+  const add = (id, label) => { if (!id || !label) return; if (!teachers.has(id)) teachers.set(id, new Set()); teachers.get(id).add(label); };
+  const skipLessons = new Set(skip?.lessonIds || []);
+  const skipBlocks = new Set(skip?.blockIds || []);
+  const lessonById = new Map((info.lessons || []).map((lesson) => [String(lesson.id), lesson]));
+  for (const answer of mine.lessons || []) {
+    const id = String(answer.id || "");
+    const lesson = lessonById.get(id);
+    if (!lesson || skipLessons.has(id)) continue;
+    const grade = gradeOfClass.get(String(lesson.classId));
+    for (const slot of answer.slots || []) {
+      const label = real(grade, slot);
+      add(String(answer.teacherId || lesson.fixedTeacher || ""), label);
+      if (lesson.venue && label) { venues[lesson.venue] = venues[lesson.venue] || {}; venues[lesson.venue][label] = (venues[lesson.venue][label] || 0) + 1; }
+    }
+  }
+  const blockById = new Map((info.blocks || []).map((block) => [String(block.id), block]));
+  for (const answer of mine.blocks || []) {
+    const block = blockById.get(String(answer.id || ""));
+    if (!block || skipBlocks.has(String(block.id))) continue;
+    const slots = answer.slots?.length ? answer.slots : (block.fixedTimes || []);
+    for (const section of block.sections || []) {
+      const teacher = section.fixedTeacher || (section.candidates?.length === 1 ? section.candidates[0] : "");
+      for (const slot of slots) add(String(teacher || ""), real(String(block.grade), slot));
+    }
+  }
+  return { teachers, venues };
+}
+
+// part 하나에 보낼 자료: 그 학년의 수업·블록·창체 + 관련 교사(불가 시각, 다른 학년 수업으로 찬 busy) + 2학기 뼈대면 1학기 답.
+function aiSchedulerTimetablePartProblem(problem, part, plan) {
+  const info = (problem?.semesters || []).find((item) => String(item.semester) === part.semester);
+  if (!info) return null;
+  const busy = aiSchedulerTimetableBusy(problem, plan, part.semester, part);
+  const wanted = new Set(part.teacherIds);
+  const teachers = (info.teachers || []).filter((teacher) => wanted.has(String(teacher.id))).map((teacher) => {
+    const taken = [...(busy.teachers.get(String(teacher.id)) || [])].sort();
+    return taken.length ? { ...teacher, busy: taken } : teacher;
+  });
+  const lessonIds = new Set(part.lessonIds);
+  const blockIds = new Set(part.blockIds);
+  const out = {
+    rules: problem.rules, part: { semester: part.semester, grade: part.grade }, days: info.days,
+    grade: (info.grades || []).find((grade) => String(grade.grade) === part.grade), teachers,
+    lessons: (info.lessons || []).filter((lesson) => lessonIds.has(String(lesson.id))),
+    blocks: (info.blocks || []).filter((block) => blockIds.has(String(block.id))),
+    everyoneBusy: info.everyoneBusy, venues: info.venues, ...(Object.keys(busy.venues).length ? { venueBusy: busy.venues } : {})
+  };
+  const frame = /2학기는 1학기와 같은 칸/.test((problem.rules || []).join("\n"));
+  const first = (plan?.semesters || [])[0];
+  if (frame && first && String(first.semester) !== part.semester) {
+    const lessons = (first.lessons || []).filter((item) => lessonIds.has(String(item.id)));
+    const blocks = (first.blocks || []).filter((item) => blockIds.has(String(item.id)));
+    if (lessons.length || blocks.length) out.firstSemester = { lessons, blocks };
+  }
+  return out;
+}
+
+// part 답을 안(plan)에 넣는다: 그 part의 수업·블록·학년 창체만 바꾸고 나머지는 그대로.
+function aiSchedulerTimetableMerge(plan, part, answer) {
+  const next = { note: plan?.note || "", semesters: [...(plan?.semesters || [])] };
+  let index = next.semesters.findIndex((item) => String(item.semester) === part.semester);
+  if (index < 0) { next.semesters.push({ semester: part.semester, lessons: [], blocks: [], creative: [] }); index = next.semesters.length - 1; }
+  const current = next.semesters[index];
+  const lessonIds = new Set(part.lessonIds);
+  const blockIds = new Set(part.blockIds);
+  next.semesters[index] = {
+    semester: part.semester,
+    lessons: [...(current.lessons || []).filter((item) => !lessonIds.has(String(item.id))), ...(answer?.lessons || []).filter((item) => lessonIds.has(String(item?.id)))],
+    blocks: [...(current.blocks || []).filter((item) => !blockIds.has(String(item.id))), ...(answer?.blocks || []).filter((item) => blockIds.has(String(item?.id)))],
+    creative: [...(current.creative || []).filter((item) => String(item.grade) !== part.grade), ...(answer?.creative || []).filter((item) => String(item?.grade) === part.grade)]
+  };
+  if (answer?.note) next.note = [plan?.note, `${part.label}: ${answer.note}`].filter(Boolean).join("\n").slice(0, 2000);
+  return next;
+}
+
+// 검사 문장(review.items) 가운데 이 part와 관련된 것: 같은 학기이고 그 학년 반이거나 그 part의 교사(교사 위반은 그 교사가 나오는 모든 part에).
+// 반·교사를 모르는 문장은 그 학기 모든 part에 보낸다.
+function aiSchedulerTimetablePartLines(review, part) {
+  const classes = new Set(part.classIds);
+  const teachers = new Set(part.teacherIds);
+  return (review?.items || []).filter((item) => {
+    if (item.semester && item.semester !== part.semester) return false;
+    if (item.classIds.length) return item.classIds.some((id) => classes.has(id));
+    if (item.teacherIds.length) return item.teacherIds.some((id) => teachers.has(id));
+    return true;
+  }).map((item) => item.text);
 }
 
 // ---- 6단계 분반 편성: 문제 요약 ----
@@ -280,6 +417,62 @@ async function aiSchedulerLoop(spec) {
     spec.onProgress?.({ round, rounds, phase: "done", review: checked.review, best });
     if (checked.review.ok) break;
     if (round < rounds) messages.push({ role: "user", content: `앱이 검사한 결과 아래 위반이 있습니다(${checked.review.lines.length}건). 고친 전체 답을 다시 내 주세요.\n${checked.review.lines.join("\n")}` });
+  }
+  return { best, history };
+}
+
+// 7단계 나눠 묻기 반복. spec = { system, problem, schema, rounds, transport, evaluate(plan) → Promise<{ review, payload }>, onProgress, shouldStop, parallel }
+// 1회차: 학기마다 학년을 차례로(학기끼리는 parallel이면 함께) 묻고 답을 합쳐 검사. 2회차부터: 위반이 있는 part만 다시 묻는다
+// (그 part의 자료(다른 학년 busy는 새 안 기준) → 앞 답 → 그 part 관련 검사 결과). 가장 점수가 낮은 안을 남긴다.
+async function aiSchedulerPartsLoop(spec) {
+  const rounds = Math.max(1, Math.floor(Number(spec.rounds) || AI_SCHEDULER_DEFAULTS.rounds));
+  const parts = aiSchedulerTimetableParts(spec.problem);
+  const history = [];
+  const answers = new Map();
+  let plan = { note: "", semesters: [] };
+  let best = null;
+  let review = null;
+  const semesters = [...new Set(parts.map((part) => part.semester))];
+  for (let round = 1; round <= rounds; round += 1) {
+    if (spec.shouldStop?.()) break;
+    const todo = round === 1 ? parts : parts.filter((part) => aiSchedulerTimetablePartLines(review, part).length);
+    if (!todo.length) break;
+    let failed = "";
+    let asked = 0;
+    const askPart = async (part) => {
+      if (failed || spec.shouldStop?.()) return;
+      asked += 1;
+      spec.onProgress?.({ round, rounds, phase: "ask", part: part.label, index: asked, total: todo.length });
+      const data = `자료(JSON):\n${JSON.stringify(aiSchedulerTimetablePartProblem(spec.problem, part, plan))}`;
+      const messages = [{ role: "user", content: [{ type: "text", text: data }] }];
+      if (round > 1 && answers.has(part.key)) {
+        const lines = aiSchedulerTimetablePartLines(review, part);
+        messages.push({ role: "assistant", content: answers.get(part.key) },
+          { role: "user", content: `앱이 학교 전체를 검사한 결과 이 part(${part.label})와 관련된 위반이 있습니다(${lines.length}건). 자료의 busy는 다른 학년의 지금 안입니다. 고친 이 part의 전체 답을 다시 내 주세요.\n${lines.join("\n")}` });
+      }
+      let text;
+      try { text = await spec.transport({ system: spec.system, messages, schema: spec.schema }); }
+      catch (error) { failed = `${part.label}: ${error?.message || error}`; return; }
+      let answer;
+      try { answer = JSON.parse(text); } catch { failed = `${part.label}: AI 답이 JSON이 아닙니다.`; return; }
+      answers.set(part.key, text);
+      plan = aiSchedulerTimetableMerge(plan, part, answer);
+    };
+    const runSemester = async (semester) => { for (const part of todo.filter((item) => item.semester === semester)) await askPart(part); };
+    if (spec.parallel) await Promise.all(semesters.map(runSemester));
+    else for (const semester of semesters) await runSemester(semester);
+    if (failed && round === 1) { history.push({ round, error: failed }); break; }
+    if (failed) history.push({ round, error: failed });
+    if (spec.shouldStop?.() && round === 1 && answers.size < parts.length) break;
+    spec.onProgress?.({ round, rounds, phase: "check" });
+    let checked;
+    try { checked = await spec.evaluate(plan); }
+    catch (error) { history.push({ round, error: `검사 실패: ${error?.message || error}` }); break; }
+    review = checked.review;
+    history.push({ round, review });
+    if (!best || review.score < best.review.score) best = { plan: JSON.parse(JSON.stringify(plan)), review, payload: checked.payload, round };
+    spec.onProgress?.({ round, rounds, phase: "done", review, best });
+    if (review.ok || failed) break;
   }
   return { best, history };
 }
@@ -477,7 +670,7 @@ function aiSchedulerPaint(info = {}) {
 }
 
 function aiSchedulerProgress(info) {
-  const label = info.phase === "ask" ? `${info.round}/${info.rounds}번째 안을 AI에게 받는 중…` : info.phase === "check" ? `${info.round}번째 안을 앱이 검사하는 중…` : "";
+  const label = info.phase === "ask" ? (info.part ? `${info.round}/${info.rounds}번째 안: ${info.part}을 AI에게 받는 중…(${info.index}/${info.total})` : `${info.round}/${info.rounds}번째 안을 AI에게 받는 중…`) : info.phase === "check" ? `${info.round}번째 안을 앱이 검사하는 중…` : "";
   if (info.phase === "done") {
     const counts = info.review.counts;
     const parts = Object.entries(counts).filter(([, value]) => value).map(([name, value]) => `${({ errors: "절대 조건", unplaced: "배치 실패", hard: "반드시 위반", soft: "되도록 위반", noTeacherHours: "담당 교사 없음(시간)", rejected: "최대 분반 초과", unassigned: "배정 못 한 학생", structural: "배치로 못 고치는 미배정(재신청 대상)" })[name] || name} ${value}`);
@@ -514,13 +707,18 @@ async function aiSchedulerRunTimetable() {
   const prepared = timetableSolveInputs();
   if (prepared.blocked.length) throw new Error(`${prepared.blocked[0].semester}학기: ${prepared.blocked[0].cause}`);
   const startedAt = Date.now();
-  const outcome = await aiSchedulerLoop({
-    ...aiSchedulerLoopOptions(), system: AI_SCHEDULER_TIMETABLE_SYSTEM, schema: AI_SCHEDULER_TIMETABLE_SCHEMA, problem: aiSchedulerTimetableProblem(prepared.inputs),
+  const names = [];
+  for (const input of Object.values(prepared.inputs)) for (const teacher of timetableModel(input).teachers) if (teacher.name) names.push([teacher.name, teacher.id]);
+  const problem = aiSchedulerTimetableProblem(prepared.inputs);
+  const outcome = await aiSchedulerPartsLoop({
+    ...aiSchedulerLoopOptions(), system: AI_SCHEDULER_TIMETABLE_SYSTEM, schema: AI_SCHEDULER_TIMETABLE_SCHEMA, problem,
+    // 2학기를 1학기와 같은 칸으로 하는 학교는 1학기 답을 보고 정해야 해서 학기도 차례로.
+    parallel: !/2학기는 1학기와 같은 칸/.test(problem.rules.join("\n")),
     evaluate: async (plan) => {
       const applied = aiSchedulerTimetableApply(prepared.inputs, plan);
       const result = timetableSolve(applied, { seed: 1, iterations: 0, rounds: 0 });
       const validation = timetableValidate(prepared.inputs, result);
-      return { review: aiSchedulerTimetableReview(result, validation), payload: result };
+      return { review: aiSchedulerTimetableReview(result, validation, names), payload: result };
     }
   });
   if (!outcome.best) throw new Error(outcome.history.find((item) => item.error)?.error || "AI 안을 받지 못했습니다.");
