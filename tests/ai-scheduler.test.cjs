@@ -165,4 +165,9 @@ test("분반: 문제 요약은 과목 조합별 인원(학생 키 없음), 블�
   const tight = ctx.aiSchedulerSectionsApply([sectionsGroup({ blocks: [{ id: "a", maxSections: 1 }, { id: "b", maxSections: 1 }, { id: "c", maxSections: 1 }] })], placement([["A#1", "a"], ["B#1", "a"], ["C#1", "b"]]));
   assert.deepEqual(plain(tight.inputs[0].pins.sections), { "A#1": "a", "C#1": "b" });
   assert.match(tight.rejected[0], /최대 분반 1개/);
+  // 배치로 못 고치는 미배정(학급 단위 과목인데 그 반이 이동 등)은 점수·되돌려 보내기에서 빼고 개수만
+  const structural = plain(ctx.aiSchedulerSectionsReview({ groups: [{ groupId: "g", label: "g", result: { unassigned: [
+    { studentKey: "1-1-1", courseKey: "지구과학", reason: "class-unit-other-room" },
+    { studentKey: "1-1-2", courseKey: "A", reason: "too-many" }] } }] }, []));
+  assert.deepEqual([structural.ok, structural.score, structural.counts.structural, structural.lines.length], [true, 0, 2, 0]);
 });

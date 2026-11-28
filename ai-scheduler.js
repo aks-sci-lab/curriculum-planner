@@ -230,20 +230,27 @@ function aiSchedulerSectionsApply(groupInputs, plan) {
 }
 
 // 함께 계산 결과(classSectionsSolveAll) → 점수와 문장. 배정 못 한 학생 > 오류 이슈 > 경고.
+// 배치로 못 고치는 미배정(폐강 과목·신청 과목이 블록보다 많음·학급 단위 과목인데 그 반이 이동)은 점수·되돌려 보내기에서 빼고 개수만 둔다.
+const AI_SCHEDULER_STRUCTURAL_REASONS = ["closed", "too-many", "class-unit-other-room"];
+
 function aiSchedulerSectionsReview(all, rejected = []) {
   const lines = rejected.slice(0, 30).map((text) => `[최대 분반] ${text}`);
   let unassigned = 0;
+  let structural = 0;
   let errors = 0;
   for (const item of all?.groups || []) {
     const result = item.result || {};
     const missing = new Map();
-    for (const entry of result.unassigned || []) missing.set(entry.courseKey, (missing.get(entry.courseKey) || 0) + 1);
-    unassigned += (result.unassigned || []).length;
-    for (const [course, count] of missing) lines.push(`[배정 못 함] ${item.label || item.groupId}: ${course} 신청 학생 ${count}명이 다른 과목과 같은 블록이라 들을 수 없습니다.`);
+    for (const entry of result.unassigned || []) {
+      if (AI_SCHEDULER_STRUCTURAL_REASONS.includes(entry.reason)) { structural += 1; continue; }
+      unassigned += 1;
+      missing.set(entry.courseKey, (missing.get(entry.courseKey) || 0) + 1);
+    }
+    for (const [course, count] of missing) lines.push(`[배정 못 함] ${item.label || item.groupId}: ${course} 신청 학생 ${count}명이 다른 과목과 같은 블록이거나 정원이 차서 들을 수 없습니다.`);
     for (const issue of (result.issues || []).filter((entry) => entry.severity === "error" && entry.type !== "unassigned").slice(0, 20)) { errors += 1; lines.push(`[오류] ${item.label || item.groupId}: ${issue.message}`); }
   }
   for (const issue of (all?.issues || []).filter((entry) => entry.severity === "error").slice(0, 20)) { errors += 1; lines.push(`[오류] ${issue.message}`); }
-  return { score: rejected.length * 10000 + unassigned * 100 + errors, ok: !rejected.length && !unassigned && !errors, counts: { rejected: rejected.length, unassigned, errors }, lines };
+  return { score: rejected.length * 10000 + unassigned * 100 + errors, ok: !rejected.length && !unassigned && !errors, counts: { rejected: rejected.length, unassigned, structural, errors }, lines };
 }
 
 // ---- 되돌려 보내기 반복(전송 방식과 무관) ----
@@ -473,7 +480,7 @@ function aiSchedulerProgress(info) {
   const label = info.phase === "ask" ? `${info.round}/${info.rounds}번째 안을 AI에게 받는 중…` : info.phase === "check" ? `${info.round}번째 안을 앱이 검사하는 중…` : "";
   if (info.phase === "done") {
     const counts = info.review.counts;
-    const parts = Object.entries(counts).filter(([, value]) => value).map(([name, value]) => `${({ errors: "절대 조건", unplaced: "배치 실패", hard: "반드시 위반", soft: "되도록 위반", noTeacherHours: "담당 교사 없음(시간)", rejected: "최대 분반 초과", unassigned: "배정 못 한 학생" })[name] || name} ${value}`);
+    const parts = Object.entries(counts).filter(([, value]) => value).map(([name, value]) => `${({ errors: "절대 조건", unplaced: "배치 실패", hard: "반드시 위반", soft: "되도록 위반", noTeacherHours: "담당 교사 없음(시간)", rejected: "최대 분반 초과", unassigned: "배정 못 한 학생", structural: "배치로 못 고치는 미배정(재신청 대상)" })[name] || name} ${value}`);
     AI_SCHEDULER_VIEW.log.push(`${info.round}번째 안: ${info.review.ok ? "모든 조건을 지켰습니다." : parts.join(" · ") || "확인 필요"}`);
   }
   AI_SCHEDULER_VIEW.status = label;
