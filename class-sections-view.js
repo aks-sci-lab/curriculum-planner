@@ -1247,9 +1247,10 @@ function renderClassSectionsView() {
     </div>
     <section class="cs-card cs-auto" aria-label="자동 편성">
       <div class="cs-actions">
+        <button class="button button-primary" id="classSectionsAi" type="button" data-ai-schedule="sections" title="${semesterGroups > 1 ? `${group.semester}학기 그룹 ${semesterGroups}개의 분반을 AI가 블록에 배치하고, 앱이 학생 배정·검사를 합니다.` : "AI가 분반을 블록에 배치하고, 앱이 학생 배정·검사를 합니다."}"${CLASS_SECTIONS_VIEW.running ? " disabled" : ""}>AI로 편성</button>
         ${semesterGroups > 1
-          ? `<button class="button button-primary" id="classSectionsSolveSemester" type="button" title="${group.semester}학기 그룹 ${semesterGroups}개를 함께 풀어 학년 간 교사 겹침까지 맞춥니다. 블록 시간은 7단계 시간표가 정합니다."${CLASS_SECTIONS_VIEW.running ? " disabled" : ""}>자동 편성</button>`
-          : `<button class="button button-primary" id="classSectionsAuto" type="button" title="이 그룹을 편성합니다. 블록 시간은 7단계 시간표가 정합니다."${CLASS_SECTIONS_VIEW.running ? " disabled" : ""}>자동 편성</button>`}
+          ? `<button class="button" id="classSectionsSolveSemester" type="button" title="${group.semester}학기 그룹 ${semesterGroups}개를 함께 풀어 학년 간 교사 겹침까지 맞춥니다. 블록 시간은 7단계 시간표가 정합니다."${CLASS_SECTIONS_VIEW.running ? " disabled" : ""}>앱 계산(예비)</button>`
+          : `<button class="button" id="classSectionsAuto" type="button" title="이 그룹을 편성합니다. 블록 시간은 7단계 시간표가 정합니다."${CLASS_SECTIONS_VIEW.running ? " disabled" : ""}>앱 계산(예비)</button>`}
         ${result ? `<button class="button" id="classSectionsPartial" type="button"${CLASS_SECTIONS_VIEW.running ? " disabled" : ""}>바뀐 학생만 다시 계산</button>` : ""}
         <span class="cs-status" id="classSectionsStatus" role="status" aria-live="polite" data-state="${statusHere?.error ? "error" : "ok"}">${esc(statusHere?.text || "")}</span>
       </div>

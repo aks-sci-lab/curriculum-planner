@@ -9,7 +9,7 @@ const out = path.join(root, "dist");
 
 // index.html이 불러오는 파일과, 거기서 링크한 다른 화면(예: test-bot.html)이 불러오는 파일까지 모은다.
 function referencedFiles(html) {
-  const files = new Set(["index.html"]);
+  const files = new Set(["index.html", "ai-bridge.cjs"]); // ai-bridge.cjs = AI 편성 연결 프로그램(앱 팝업에서 내려받기 링크)
   const pending = [html];
   while (pending.length) {
     const page = pending.shift();
