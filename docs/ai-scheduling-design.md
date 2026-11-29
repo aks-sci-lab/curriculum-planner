@@ -28,6 +28,7 @@
 ## 3. AI 연결
 
 - **기본: Claude Code CLI**(사용자 결정 2026-11-28 "Cli 방식으로 안되?"). 브라우저 앱은 CLI를 직접 못 돌리므로 PC에서 연결 프로그램 `node ai-bridge.cjs`를 켜 두면(127.0.0.1:8765, `file://`·localhost·학교 게시 주소에서 온 요청만), 앱이 거기로 `{ system, messages, schema, model }`을 보내고 연결 프로그램이 `claude -p --output-format json --json-schema … --tools "" --no-session-persistence`로 답을 받아 돌려준다. API 키 없이 Claude Code에 로그인한 계정으로 돈다. 윈도는 셸을 거쳐야 해서 형식을 시스템 문장에 적는다.
+- **클릭 한 번으로 켜기**(사용자 요청 2026-11-29 "CLI 중계 기능도 웹앱에서 클릭하면 자동화되도록"): 브라우저는 PC 프로그램을 직접 켤 수 없어서, 처음 한 번 `node ai-bridge.cjs --install`로 ① `~/.curriculum-ai/`에 복사·claude 위치 기록(`config.json`) ② PC를 켤 때 자동 시작(윈도 시작 프로그램 `.cmd`, macOS LaunchAgent `KeepAlive`, 리눅스 `~/.config/autostart`) ③ `curriculum-ai://` 링크 처리기(윈도 레지스트리 HKCU, 리눅스 `.desktop` + `xdg-mime`; macOS는 앱 묶음이 필요해 링크 대신 항상 켜 둠)를 만든다(순수 `bridgeInstallPlan`, `--uninstall`로 지움). 앱 팝업의 `연결 프로그램 켜기`(`#aiSchedulerLaunch`)가 링크를 열고 1초마다 20초까지 확인, 한 번 켜진 PC(localStorage `ai-bridge-linked`)는 'AI로 편성'을 누를 때 꺼져 있으면 저절로 링크를 연다. 링크로 켠 것은 3시간 요청이 없으면 스스로 끄고, 이미 켜져 있으면 둘째 것은 조용히 끝난다.
 - 다른 선택지: Claude API 키(팝업 설정). `claude-opus-5-5`, 구조화 출력 `output_config.format`, 스트리밍, `anthropic-dangerous-direct-browser-access` 머리글, 빌드 도구 없는 앱이라 SDK 대신 `fetch`. 키는 이 PC의 localStorage에만(`ai-scheduler-key`), 백업·작업 자료·PC 파일에 넣지 않는다.
 - 보내는 자료: 학생은 키 없이 과목 조합별 인원(6단계), 교사는 id·담당 교과·불가 시간(이름 없음).
 - 전송 함수(`aiSchedulerTransportCli`·`aiSchedulerTransportClaude`)만 바꾸면 되게 `aiSchedulerLoop`가 전송 함수를 받는다.
@@ -41,3 +42,8 @@
 
 - `ai-scheduler.js`(timetable-view.js 뒤 로드): 위쪽 순수 계산(문제 요약·응답 해석·위반 문장) → `// ---- 앱 연결` 아래 전송·팝업.
 - 테스트 `tests/ai-scheduler.test.cjs`(가짜 전송으로 되돌려 보내기 반복까지).
+
+## 6. 실제 자료로 돌려 본 결과(2026-11-28~29)
+
+- 6단계: 143초, 블록당 최대 분반 지킴. 학급 단위 과목인데 '이동' 반인 학생처럼 배치로 못 고치는 미배정은 점수·되돌려 보내기에서 뺌.
+- 7단계: 학교 전체 한 답은 출력 한도(64k) 초과 → 학기·학년(part)으로 나눠 묻고 한도 128k(`CLAUDE_CODE_MAX_OUTPUT_TOKENS`). 1번째 안 32분, 절대 조건 위반 56·'반드시' 144·담당 교사 없음 174시간(앱 계산은 학기당 18초, 절대 0·'반드시' 5/9). 2번째 안은 2시간 실행 한도에서 끊김.

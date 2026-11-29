@@ -37,6 +37,23 @@ test("출력 한도: 앱이 보낸 값 > AI_BRIDGE_MAX_TOKENS > 128000", () => {
   assert.deepEqual([bridge.bridgeEnv({}, { PATH: "/bin" }).CLAUDE_CODE_MAX_OUTPUT_TOKENS, bridge.bridgeEnv({}, { PATH: "/bin" }).PATH], ["128000", "/bin"]);
 });
 
+test("한 번 설치: 윈도는 링크(레지스트리)+시작 프로그램, macOS는 LaunchAgent(항상 켜 둠), 리눅스는 링크 처리기+자동 시작", () => {
+  const win = bridge.bridgeInstallPlan({ platform: "win32", home: "C:\\Users\\t", appData: "C:\\Users\\t\\AppData\\Roaming", node: "C:\\node\\node.exe", script: "C:\\Users\\t\\.curriculum-ai\\ai-bridge.cjs" });
+  const command = win.commands.find((item) => item[1].includes("/ve") && item[1][1].endsWith("command"));
+  assert.match(command[1][4], /"C:\\node\\node\.exe" "C:\\Users\\t\\\.curriculum-ai\\ai-bridge\.cjs" --from-link "%1"/);
+  assert.ok(win.commands.some((item) => item[1].includes("URL Protocol")));
+  assert.match(win.files[0].path, /Startup\\curriculum-ai-bridge\.cmd$/);
+  assert.deepEqual(win.uninstall.commands[0][1].slice(0, 2), ["delete", "HKCU\\Software\\Classes\\curriculum-ai"]);
+  const mac = bridge.bridgeInstallPlan({ platform: "darwin", home: "/Users/t", node: "/usr/local/bin/node", script: "/Users/t/.curriculum-ai/ai-bridge.cjs", pathEnv: "/opt/homebrew/bin:/usr/bin" });
+  assert.match(mac.files[0].content, /<key>KeepAlive<\/key><true\/>/);
+  assert.match(mac.files[0].content, /\/opt\/homebrew\/bin/);
+  assert.equal(mac.start, null, "launchctl이 켠다");
+  const linux = bridge.bridgeInstallPlan({ platform: "linux", home: "/home/t", node: "/usr/bin/node", script: "/home/t/.curriculum-ai/ai-bridge.cjs" });
+  assert.match(linux.files[0].content, /MimeType=x-scheme-handler\/curriculum-ai;/);
+  assert.match(linux.files[0].content, /--from-link %u/);
+  assert.match(linux.files[1].path, /autostart/);
+});
+
 test("출력 읽기: 구조화 출력 > 코드 블록 안 JSON > 글 속 JSON, 오류는 던짐", () => {
   assert.equal(bridge.bridgeParseOutput(JSON.stringify({ type: "result", result: "", structured_output: { a: 1 } })), '{"a":1}');
   assert.equal(bridge.bridgeParseOutput(JSON.stringify({ type: "result", result: "답입니다\n```json\n{\"b\":2}\n```" })), '{"b":2}');

@@ -575,13 +575,40 @@ async function aiSchedulerTransportCli(request) {
   if (!response.ok) throw new Error(data.error || `연결 프로그램 오류 ${response.status}`);
   return String(data.text || "");
 }
-async function aiSchedulerBridgeCheck() {
+async function aiSchedulerBridgeCheck(quiet = false) {
+  let ok = false;
   try {
     const response = await fetch(aiSchedulerBridgeUrl("/health"));
-    const data = await response.json();
-    AI_SCHEDULER_VIEW.bridge = data?.ok ? "ok" : "off";
-  } catch { AI_SCHEDULER_VIEW.bridge = "off"; }
+    ok = Boolean((await response.json())?.ok);
+  } catch { ok = false; }
+  if (ok) { AI_SCHEDULER_VIEW.launchFailed = false; try { localStorage.setItem("ai-bridge-linked", "1"); } catch { /* 저장 못 함 */ } }
+  if (!quiet || ok) { AI_SCHEDULER_VIEW.bridge = ok ? "ok" : "off"; aiSchedulerRepaint(); }
+  return ok;
+}
+// 한 번 설치(node ai-bridge.cjs --install)한 PC에서는 curriculum-ai:// 링크가 연결 프로그램을 켠다(브라우저는 PC 프로그램을 직접 못 켬).
+// 켜졌는지 1초마다 20초까지 확인한다. 한 번이라도 켜진 적이 있는 PC는 'AI로 편성'을 누를 때 꺼져 있으면 저절로 이 링크를 연다.
+function aiSchedulerLinked() {
+  try { return localStorage.getItem("ai-bridge-linked") === "1"; } catch { return false; }
+}
+function aiSchedulerLaunchBridge() {
+  const link = document.createElement("a");
+  link.href = "curriculum-ai://start";
+  link.hidden = true;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  AI_SCHEDULER_VIEW.bridge = "starting";
+  AI_SCHEDULER_VIEW.launchFailed = false;
   aiSchedulerRepaint();
+  const started = Date.now();
+  const poll = async () => {
+    if (await aiSchedulerBridgeCheck(true)) return;
+    if (Date.now() - started < 20000) { setTimeout(poll, 1000); return; }
+    AI_SCHEDULER_VIEW.bridge = "off";
+    AI_SCHEDULER_VIEW.launchFailed = true;
+    aiSchedulerRepaint();
+  };
+  setTimeout(poll, 800);
 }
 function aiSchedulerReady() {
   return aiSchedulerConfig().transport === "api" ? Boolean(aiSchedulerKey()) : AI_SCHEDULER_VIEW.bridge === "ok";
@@ -620,7 +647,14 @@ function aiSchedulerDialogHtml(kind, extra = {}) {
   const port = Number(config.port) || AI_SCHEDULER_DEFAULTS.port;
   const notice = cli
     ? (AI_SCHEDULER_VIEW.bridge === "ok" ? '<p class="cs-note" id="aiSchedulerBridge" data-state="ok">Claude Code 연결 프로그램이 켜져 있습니다.</p>'
-      : `<p class="cs-note is-warn" id="aiSchedulerBridge" data-state="${AI_SCHEDULER_VIEW.bridge === "off" ? "off" : "checking"}">${AI_SCHEDULER_VIEW.bridge === "off" ? `연결 프로그램이 꺼져 있습니다. Claude Code에 로그인한 이 PC에서 <code>node ai-bridge.cjs</code>를 실행한 뒤(파일이 없으면 <a href="ai-bridge.cjs" download="ai-bridge.cjs" id="aiSchedulerBridgeDownload">연결 프로그램 내려받기</a>) <button class="button" type="button" id="aiSchedulerRecheck">다시 확인</button>` : "연결 프로그램을 확인하는 중…"}</p>`)
+      : AI_SCHEDULER_VIEW.bridge === "off" ? `<div class="cs-note is-warn" id="aiSchedulerBridge" data-state="off">
+          <p>${AI_SCHEDULER_VIEW.launchFailed ? "연결 프로그램이 켜지지 않았습니다. 아직 설치하지 않았다면 아래 '처음 한 번만'을 해 주세요." : "Claude Code 연결 프로그램이 꺼져 있습니다."}
+          <button class="button primary" type="button" id="aiSchedulerLaunch">연결 프로그램 켜기</button> <button class="button" type="button" id="aiSchedulerRecheck">다시 확인</button></p>
+          <details id="aiSchedulerInstall"${AI_SCHEDULER_VIEW.launchFailed || !aiSchedulerLinked() ? " open" : ""}><summary>처음 한 번만: 이 PC에 설치</summary>
+          <ol><li><a href="ai-bridge.cjs" download="ai-bridge.cjs" id="aiSchedulerBridgeDownload">연결 프로그램 내려받기</a>(Claude Code에 로그인한 PC)</li>
+          <li>내려받은 폴더에서 터미널(명령 프롬프트)을 열고 <code>node ai-bridge.cjs --install</code> 을 한 번 실행</li></ol>
+          <p>그다음부터는 PC를 켤 때 저절로 켜지고, 꺼져 있어도 'AI로 편성'을 누르면 앱이 켭니다(브라우저가 열지 물으면 '열기'). 지우려면 <code>node ai-bridge.cjs --uninstall</code>.</p></details></div>`
+      : `<p class="cs-note" id="aiSchedulerBridge" data-state="${AI_SCHEDULER_VIEW.bridge === "starting" ? "starting" : "checking"}">${AI_SCHEDULER_VIEW.bridge === "starting" ? "연결 프로그램을 켜는 중…(브라우저가 열지 물으면 '열기')" : "연결 프로그램을 확인하는 중…"}</p>`)
     : (hasKey ? "" : '<p class="cs-note is-warn" id="aiSchedulerNoKey">API 키를 아래 설정에 넣어야 시작할 수 있습니다.</p>');
   const running = AI_SCHEDULER_VIEW.running;
   const title = kind === "sections" ? "AI 분반 편성" : "AI 시간표 편성";
@@ -653,7 +687,11 @@ function aiSchedulerOpen(kind) {
   const dialog = aiSchedulerDialog();
   AI_SCHEDULER_VIEW.kind = kind;
   if (!AI_SCHEDULER_VIEW.running) { AI_SCHEDULER_VIEW.log = []; AI_SCHEDULER_VIEW.status = ""; }
-  if (aiSchedulerConfig().transport !== "api" && AI_SCHEDULER_VIEW.bridge !== "ok") { AI_SCHEDULER_VIEW.bridge = "checking"; void aiSchedulerBridgeCheck(); }
+  // 꺼져 있고 이 PC에서 켜진 적이 있으면 바로 링크로 켠다('AI로 편성'을 누른 직후라 브라우저가 링크 열기를 허락함).
+  if (aiSchedulerConfig().transport !== "api" && AI_SCHEDULER_VIEW.bridge !== "ok" && AI_SCHEDULER_VIEW.bridge !== "starting") {
+    AI_SCHEDULER_VIEW.bridge = "checking";
+    void aiSchedulerBridgeCheck(true).then((ok) => { if (ok) return; if (aiSchedulerLinked()) aiSchedulerLaunchBridge(); else { AI_SCHEDULER_VIEW.bridge = "off"; aiSchedulerRepaint(); } });
+  }
   dialog.innerHTML = aiSchedulerDialogHtml(kind);
   if (!dialog.open) { try { dialog.showModal(); } catch { dialog.setAttribute("open", ""); } }
 }
@@ -773,6 +811,7 @@ function aiSchedulerDialogClick(event) {
   if (target.id === "aiSchedulerClose") { document.getElementById("aiSchedulerDialog")?.close(); return; }
   if (target.id === "aiSchedulerStart") { void aiSchedulerStart(target.dataset.aiKind || "timetable"); return; }
   if (target.id === "aiSchedulerStop" && AI_SCHEDULER_VIEW.running) { AI_SCHEDULER_VIEW.running.stop = true; AI_SCHEDULER_VIEW.status = "멈추는 중 — 지금 받는 안까지 검사합니다."; aiSchedulerRepaint(); return; }
+  if (target.id === "aiSchedulerLaunch") { aiSchedulerLaunchBridge(); return; }
   if (target.id === "aiSchedulerRecheck") { AI_SCHEDULER_VIEW.bridge = "checking"; aiSchedulerRepaint(); void aiSchedulerBridgeCheck(); return; }
   if (target.id === "aiSchedulerForgetKey") { aiSchedulerSaveKey(""); aiSchedulerRepaint(); return; }
   if (target.id === "aiSchedulerSaveSettings") {

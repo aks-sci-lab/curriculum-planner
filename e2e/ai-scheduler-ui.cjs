@@ -29,6 +29,12 @@ const sse = (text) => [
   const browser = await chromium.launch();
   const context = await browser.newContext({ viewport: { width: 1500, height: 1100 }, locale: "ko-KR", deviceScaleFactor: 2 });
   await context.route(/supabase\.co|googleapis|gstatic/, (route) => route.abort());
+  // curriculum-ai:// 링크는 OS가 연결 프로그램을 켜는 것이라 브라우저 안에서는 열지 않고 기록만 한다(켜진 것은 bridgeOn으로 흉내).
+  await context.addInitScript(() => {
+    const click = HTMLAnchorElement.prototype.click;
+    window.__bridgeLinks = [];
+    HTMLAnchorElement.prototype.click = function () { if (String(this.href).startsWith("curriculum-ai:")) { window.__bridgeLinks.push(this.href); return; } return click.call(this); };
+  });
   const page = await context.newPage();
   const logs = [];
   page.on("console", (m) => { if (m.type() === "error") logs.push(`error: ${m.text()}`); });
@@ -104,8 +110,23 @@ const sse = (text) => [
   await dialog.locator("#aiSchedulerBridge[data-state='off']").waitFor({ timeout: 10000 });
   check(await dialog.locator("#aiSchedulerStart").isDisabled() && /node ai-bridge\.cjs/.test(clean(await dialog.locator("#aiSchedulerBridge").innerText())), "CLI 기본: 연결 프로그램이 꺼져 있으면 실행 방법 안내 + 시작 단추 꺼짐");
   await dialog.screenshot({ path: path.join(OUT, "01-dialog-bridge-off.png") });
+  check(await dialog.locator("#aiSchedulerInstall[open]").count() === 1 && /--install/.test(clean(await dialog.locator("#aiSchedulerInstall").innerText())), "처음이면 '처음 한 번만: 이 PC에 설치'(--install)가 펼쳐져 있음");
+  await dialog.locator("#aiSchedulerLaunch").click();
+  await dialog.locator("#aiSchedulerBridge[data-state='starting']").waitFor({ timeout: 5000 });
+  check((await page.evaluate(() => window.__bridgeLinks)).includes("curriculum-ai://start"), "'연결 프로그램 켜기' → curriculum-ai:// 링크를 열고 켜질 때까지 확인");
   bridgeOn = true;
-  await dialog.locator("#aiSchedulerRecheck").click();
+  await dialog.locator("#aiSchedulerBridge[data-state='ok']").waitFor({ timeout: 10000 });
+  check(await page.evaluate(() => localStorage.getItem("ai-bridge-linked")) === "1", "켜지면 이 PC를 '설치됨'으로 기억");
+  // 다음부터는 꺼져 있으면 'AI로 편성'을 누르는 것만으로 링크를 연다
+  bridgeOn = false;
+  await dialog.locator("#aiSchedulerClose").click();
+  await page.evaluate(() => { AI_SCHEDULER_VIEW.bridge = "off"; window.__bridgeLinks = []; });
+  await aiButton.click();
+  await dialog.locator("#aiSchedulerBridge[data-state='starting']").waitFor({ timeout: 5000 });
+  check((await page.evaluate(() => window.__bridgeLinks)).length === 1, "설치된 PC: 꺼져 있으면 'AI로 편성'만 눌러도 저절로 켬");
+  bridgeOn = true;
+  await dialog.locator("#aiSchedulerBridge[data-state='ok']").waitFor({ timeout: 10000 });
+  await dialog.locator("#aiSchedulerRecheck").click().catch(() => {});
   await dialog.locator("#aiSchedulerBridge[data-state='ok']").waitFor({ timeout: 10000 });
   check(await dialog.locator("#aiSchedulerStart").isEnabled(), "연결 프로그램이 켜지면 시작 가능");
   const runOnce = async (label) => {
