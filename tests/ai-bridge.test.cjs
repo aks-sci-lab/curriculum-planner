@@ -31,6 +31,12 @@ test("CLI 인수: 도구 없음·세션 저장 안 함·구조화 출력(윈도�
   assert.equal(bridge.bridgeSystem(request, false), "시스템");
 });
 
+test("출력 한도: 앱이 보낸 값 > AI_BRIDGE_MAX_TOKENS > 128000", () => {
+  assert.equal(bridge.bridgeEnv({ maxTokens: 96000 }, { PATH: "/bin" }).CLAUDE_CODE_MAX_OUTPUT_TOKENS, "96000");
+  assert.equal(bridge.bridgeEnv({}, { AI_BRIDGE_MAX_TOKENS: "70000" }).CLAUDE_CODE_MAX_OUTPUT_TOKENS, "70000");
+  assert.deepEqual([bridge.bridgeEnv({}, { PATH: "/bin" }).CLAUDE_CODE_MAX_OUTPUT_TOKENS, bridge.bridgeEnv({}, { PATH: "/bin" }).PATH], ["128000", "/bin"]);
+});
+
 test("출력 읽기: 구조화 출력 > 코드 블록 안 JSON > 글 속 JSON, 오류는 던짐", () => {
   assert.equal(bridge.bridgeParseOutput(JSON.stringify({ type: "result", result: "", structured_output: { a: 1 } })), '{"a":1}');
   assert.equal(bridge.bridgeParseOutput(JSON.stringify({ type: "result", result: "답입니다\n```json\n{\"b\":2}\n```" })), '{"b":2}');

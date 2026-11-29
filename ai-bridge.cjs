@@ -62,6 +62,12 @@ function bridgeParseOutput(stdout) {
   return start >= 0 && end > start ? body.slice(start, end + 1) : body;
 }
 
+// Claude Code 출력 한도(고민 + 답). 기본 64,000이면 큰 학년 시간표에서 넘친다 → 앱이 보낸 maxTokens, 없으면 AI_BRIDGE_MAX_TOKENS, 없으면 128,000.
+function bridgeEnv(request, base = process.env) {
+  const tokens = Math.floor(Number(request?.maxTokens) || Number(base.AI_BRIDGE_MAX_TOKENS) || 128000);
+  return { ...base, CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(tokens) };
+}
+
 function bridgeRun(request) {
   return new Promise((resolve, reject) => {
     const windows = process.platform === "win32";
@@ -69,7 +75,7 @@ function bridgeRun(request) {
     const systemFile = path.join(dir, "system.txt");
     fs.writeFileSync(systemFile, bridgeSystem(request, windows), "utf8");
     const cleanup = () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* 이미 지움 */ } };
-    const child = spawn(process.env.AI_BRIDGE_CLAUDE || "claude", bridgeArgs(request, systemFile, windows), { shell: windows, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.env.AI_BRIDGE_CLAUDE || "claude", bridgeArgs(request, systemFile, windows), { shell: windows, stdio: ["pipe", "pipe", "pipe"], env: bridgeEnv(request) });
     let out = "";
     let err = "";
     child.stdout.on("data", (chunk) => { out += chunk; });
@@ -120,4 +126,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { bridgeOriginAllowed, bridgePrompt, bridgeArgs, bridgeSystem, bridgeParseOutput, bridgeServer, bridgeRun };
+module.exports = { bridgeOriginAllowed, bridgePrompt, bridgeArgs, bridgeSystem, bridgeEnv, bridgeParseOutput, bridgeServer, bridgeRun };

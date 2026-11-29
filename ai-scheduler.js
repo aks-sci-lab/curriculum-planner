@@ -3,7 +3,7 @@
 // 위쪽은 순수 계산(DOM·state 없음, 테스트가 vm으로 올림) → `// ---- 앱 연결` 아래 전송·팝업·단추.
 // 보내는 자료에는 학생 성명·교사 이름을 넣지 않는다(학생은 과목 조합별 인원, 교사는 id).
 
-const AI_SCHEDULER_DEFAULTS = { transport: "cli", port: 8765, model: "claude-opus-5-5", rounds: 3, effort: "high", maxTokens: 64000 };
+const AI_SCHEDULER_DEFAULTS = { transport: "cli", port: 8765, model: "claude-opus-5-5", rounds: 3, effort: "high", maxTokens: 128000 }; // 출력 한도: 64,000이면 2학년(11반·블록) 시간표에서 고민 분량이 넘쳤음(2026-11-28 실제 자료, 사용자 결정 "더 오래")
 const AI_SCHEDULER_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2"];
 
 // ---- 공통: 조건 문장 ----
@@ -508,7 +508,7 @@ const AI_SCHEDULER_VIEW = { running: null, log: [] };
 function aiSchedulerConfig() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem("ai-scheduler-config") || "{}") || {}; } catch { saved = {}; }
-  return { ...AI_SCHEDULER_DEFAULTS, ...saved };
+  return { ...AI_SCHEDULER_DEFAULTS, ...saved, maxTokens: AI_SCHEDULER_DEFAULTS.maxTokens }; // 출력 한도는 화면 설정이 없어 예전에 저장된 값(64,000)을 쓰지 않음
 }
 function aiSchedulerSaveConfig(patch) {
   try { localStorage.setItem("ai-scheduler-config", JSON.stringify({ ...aiSchedulerConfig(), ...patch })); } catch { /* 저장 못 함 */ }
@@ -566,7 +566,7 @@ async function aiSchedulerTransportCli(request) {
   let response;
   try {
     response = await fetch(aiSchedulerBridgeUrl("/ai"), { method: "POST", signal: controller.signal, headers: { "content-type": "application/json" },
-      body: JSON.stringify({ system: request.system, messages: request.messages, schema: request.schema, model: aiSchedulerConfig().model }) });
+      body: JSON.stringify({ system: request.system, messages: request.messages, schema: request.schema, model: aiSchedulerConfig().model, maxTokens: Number(aiSchedulerConfig().maxTokens) || AI_SCHEDULER_DEFAULTS.maxTokens }) });
   } catch {
     throw new Error("연결 프로그램에 닿지 못했습니다. 이 PC에서 'node ai-bridge.cjs'를 켜 두었는지 확인하세요.");
   }
